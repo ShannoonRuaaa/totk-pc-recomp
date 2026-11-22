@@ -15,6 +15,12 @@
 #define lib_sym(l, n) dlsym((l), (n))
 #endif
 
+// stderr survives a driver/loader crash even when stdout contains only a partial JSON object.
+static void stage(const char *name) {
+    fprintf(stderr, "hostcheck: %s\n", name);
+    fflush(stderr);
+}
+
 static void json_string(const char *s) {
     putchar('"');
     for (; *s; s++) {
@@ -58,34 +64,59 @@ static int x86_64_v3(void) {
 }
 
 int main(void) {
+    stage("cpu");
     printf("{\"x86_64_v2\": %s, \"x86_64_v3\": %s, ", x86_64_v2() ? "true" : "false",
            x86_64_v3() ? "true" : "false");
+    stage("load-vulkan");
     void *lib = open_lib();
+    stage("resolve-vkGetInstanceProcAddr");
     PFN_vkGetInstanceProcAddr gipa = lib ? (PFN_vkGetInstanceProcAddr)lib_sym(lib, "vkGetInstanceProcAddr") : NULL;
     if (!gipa) {
         printf("\"loader\": false, \"devices\": []}\n");
         return 0;
     }
     printf("\"loader\": true, ");
+    stage("resolve-vkCreateInstance");
     PFN_vkCreateInstance create = (PFN_vkCreateInstance)gipa(NULL, "vkCreateInstance");
+    if (!create) {
+        stage("missing Vulkan entry point: vkCreateInstance");
+        return 1;
+    }
     VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = "totk-install",
                              .apiVersion = VK_API_VERSION_1_3};
     VkInstanceCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app};
     VkInstance inst = VK_NULL_HANDLE;
-    VkResult r = create ? create(&ci, NULL, &inst) : VK_ERROR_INITIALIZATION_FAILED;
+    stage("vkCreateInstance");
+    VkResult r = create(&ci, NULL, &inst);
     if (r != VK_SUCCESS) {
         printf("\"instance\": %d, \"devices\": []}\n", (int)r);
         return 0;
     }
+    stage("resolve-instance-functions");
     PFN_vkEnumeratePhysicalDevices enumerate = (PFN_vkEnumeratePhysicalDevices)gipa(inst, "vkEnumeratePhysicalDevices");
     PFN_vkGetPhysicalDeviceProperties props = (PFN_vkGetPhysicalDeviceProperties)gipa(inst, "vkGetPhysicalDeviceProperties");
     PFN_vkDestroyInstance destroy = (PFN_vkDestroyInstance)gipa(inst, "vkDestroyInstance");
+    if (!enumerate || !props || !destroy) {
+        stage(!enumerate ? "missing Vulkan entry point: vkEnumeratePhysicalDevices" :
+              !props ? "missing Vulkan entry point: vkGetPhysicalDeviceProperties" :
+                       "missing Vulkan entry point: vkDestroyInstance");
+        return 1;
+    }
     VkPhysicalDevice devs[16];
     uint32_t n = 16;
-    if (enumerate(inst, &n, devs) < 0) n = 0;
+    stage("vkEnumeratePhysicalDevices");
+    r = enumerate(inst, &n, devs);
+    if (r < 0 || n > sizeof devs / sizeof *devs) {
+        fprintf(stderr, "hostcheck: vkEnumeratePhysicalDevices returned VkResult %d, count %u\n", (int)r, n);
+        fflush(stderr);
+        stage("vkDestroyInstance");
+        destroy(inst, NULL);
+        return 1;
+    }
     printf("\"instance\": 0, \"devices\": [");
     for (uint32_t i = 0; i < n; i++) {
         VkPhysicalDeviceProperties p;
+        stage("vkGetPhysicalDeviceProperties");
         props(devs[i], &p);
         printf("%s{\"name\": ", i ? ", " : "");
         json_string(p.deviceName);
@@ -93,6 +124,9 @@ int main(void) {
                VK_API_VERSION_MINOR(p.apiVersion), VK_API_VERSION_PATCH(p.apiVersion), (int)p.deviceType);
     }
     printf("]}\n");
+    fflush(stdout);
+    stage("vkDestroyInstance");
     destroy(inst, NULL);
+    stage("complete");
     return 0;
 }

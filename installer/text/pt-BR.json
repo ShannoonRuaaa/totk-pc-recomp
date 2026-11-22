@@ -219,5 +219,6 @@
  "lang.ru": "Russo",
  "lang.ko": "Coreano",
  "lang.zh-Hans": "Chinês (Simplificado)",
- "lang.zh-Hant": "Chinês (Tradicional)"
+ "lang.zh-Hant": "Chinês (Tradicional)",
+ "check.host_probe_start_failed": "Não foi possível iniciar a verificação do computador: {detail}"
 }

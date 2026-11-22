@@ -5,6 +5,19 @@ data and no code derived from the game: the installer builds the game on the pla
 installed folder also holds the build kit, the installer's tools the game rebuilds itself with for code mods, so the
 setup folder can be deleted after the install and the install folder moved.
 
+## A computer-check failure
+
+The setup log records the last `hostcheck:` stage before a Vulkan loader or driver call. A Windows exit such as
+`3221225477 (0xC0000005)` is an access violation, not proof that application control blocked the program. The last
+stage narrows the failure to loading Vulkan, creating an instance, enumerating devices, querying properties or
+destroying the instance; it does not identify the faulty DLL by itself. Include the GPU and driver version and the
+faulting-module name from Windows Event Viewer, Application Error, with a bug report. Keep personal paths private.
+
+An error while starting the check (for example, WinError 4551) is reported separately. Inspect Windows Security or
+the Code Integrity event log for a policy block; do not assume the GPU lacks a feature or turn off protection to
+make a failed check pass. A loader/driver fault needs investigation of the faulting module and the vendor/OEM driver
+installation. A successful computer check is not evidence that the entire game works on that PC.
+
 ## What the player does
 
 1. Downloads `TotK-Setup-<version>-windows.zip` from GitHub Releases (none is published yet), unpacks it anywhere and

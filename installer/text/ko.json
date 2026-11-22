@@ -211,5 +211,6 @@
  "lang.ru": "러시아어",
  "lang.ko": "한국어",
  "lang.zh-Hans": "중국어(간체)",
- "lang.zh-Hant": "중국어(번체)"
+ "lang.zh-Hant": "중국어(번체)",
+ "check.host_probe_start_failed": "컴퓨터 검사를 시작할 수 없습니다: {detail}"
 }

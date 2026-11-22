@@ -211,5 +211,6 @@
  "lang.ru": "Russo",
  "lang.ko": "Coreano",
  "lang.zh-Hans": "Cinese (semplificato)",
- "lang.zh-Hant": "Cinese (tradizionale)"
+ "lang.zh-Hant": "Cinese (tradizionale)",
+ "check.host_probe_start_failed": "Impossibile avviare il controllo del computer: {detail}"
 }

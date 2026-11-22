@@ -443,7 +443,16 @@ class Check(Step):
         if r.returncode:
             ctx.reporter.log(r.stdout + r.stderr)
             raise InstallError('check.toolchain_broken', detail=(r.stderr or r.stdout).strip()[-400:])
-        r = subprocess.run([str(exe)], capture_output=True, text=True, errors='replace')
+        try:
+            r = subprocess.run([str(exe)], capture_output=True, text=True, errors='replace')
+        except OSError as error:
+            ctx.reporter.log(f'hostcheck: {error}')
+            raise InstallError('check.host_probe_start_failed', detail=str(error)) from None
+        if r.stderr:
+            ctx.reporter.log(r.stderr.strip())
+        if r.returncode:
+            code = f'{r.returncode} (0x{r.returncode & 0xffffffff:08X})' if os.name == 'nt' else r.returncode
+            raise InstallError('check.host_probe_failed', code=code)
         try:
             host = json.loads(r.stdout)
         except ValueError:

@@ -211,5 +211,6 @@
  "lang.ru": "Ruso",
  "lang.ko": "Coreano",
  "lang.zh-Hans": "Chino (simplificado)",
- "lang.zh-Hant": "Chino (tradicional)"
+ "lang.zh-Hant": "Chino (tradicional)",
+ "check.host_probe_start_failed": "No se pudo iniciar la comprobación del equipo: {detail}"
 }

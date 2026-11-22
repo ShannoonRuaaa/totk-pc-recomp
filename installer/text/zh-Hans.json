@@ -219,5 +219,6 @@
  "lang.ru": "俄语",
  "lang.ko": "韩语",
  "lang.zh-Hans": "中文（简体）",
- "lang.zh-Hant": "中文（繁体）"
+ "lang.zh-Hant": "中文（繁体）",
+ "check.host_probe_start_failed": "无法启动计算机检查：{detail}"
 }

@@ -219,5 +219,6 @@
  "lang.ru": "Russian",
  "lang.ko": "Korean",
  "lang.zh-Hans": "Chinese (Simplified)",
- "lang.zh-Hant": "Chinese (Traditional)"
+ "lang.zh-Hant": "Chinese (Traditional)",
+ "check.host_probe_start_failed": "The computer check could not start: {detail}"
 }

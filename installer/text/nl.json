@@ -211,5 +211,6 @@
  "lang.ru": "Russisch",
  "lang.ko": "Koreaans",
  "lang.zh-Hans": "Chinees (vereenvoudigd)",
- "lang.zh-Hant": "Chinees (traditioneel)"
+ "lang.zh-Hant": "Chinees (traditioneel)",
+ "check.host_probe_start_failed": "De computercontrole kon niet worden gestart: {detail}"
 }

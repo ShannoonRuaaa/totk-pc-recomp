@@ -163,6 +163,7 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                                  "Applies at once.",
     [UI_MENU_DLSS_PRESET_DEFAULT] = "Automatic", [UI_MENU_DLSS_PRESET_K] = "K (sharpest)",
     [UI_MENU_DLSS_PRESET_J] = "J (less ghosting)",
+    [UI_MENU_DLSS_PRESET_L] = "L (DLSS 4.5)", [UI_MENU_DLSS_PRESET_M] = "M (DLSS 4.5)",
     [UI_MENU_DLSS_CHARS] = "DLSS character trails",
     [UI_MENU_DLSS_CHARS_DESC] = "Reduces the faint trails behind moving characters, animals and what they hold: DLSS takes "
                                 "less of the previous frames there. Stronger removes more of the trails and leaves those "
@@ -812,6 +813,7 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
                                  "мерцания. K: самая чёткая модель во всех режимах. Действует сразу.",
     [UI_MENU_DLSS_PRESET_DEFAULT] = "Автоматически", [UI_MENU_DLSS_PRESET_K] = "K (самая чёткая)",
     [UI_MENU_DLSS_PRESET_J] = "J (меньше шлейфов)",
+    [UI_MENU_DLSS_PRESET_L] = "L (DLSS 4.5)", [UI_MENU_DLSS_PRESET_M] = "M (DLSS 4.5)",
     [UI_MENU_DLSS_CHARS] = "Шлейфы персонажей в DLSS",
     [UI_MENU_DLSS_CHARS_DESC] = "Убирает слабые шлейфы за движущимися персонажами, животными и тем, что они держат: DLSS "
                                 "берёт там меньше от прошлых кадров. Чем сильнее, тем меньше шлейфов и тем чуть менее "
@@ -1936,6 +1938,7 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
                                  "o modelo mais nítido em todos os modos. Vale na hora.",
     [UI_MENU_DLSS_PRESET_DEFAULT] = "Automático", [UI_MENU_DLSS_PRESET_K] = "K (mais nítido)",
     [UI_MENU_DLSS_PRESET_J] = "J (menos rastro)",
+    [UI_MENU_DLSS_PRESET_L] = "L (DLSS 4.5)", [UI_MENU_DLSS_PRESET_M] = "M (DLSS 4.5)",
     [UI_MENU_DLSS_CHARS] = "Rastros de personagens no DLSS",
     [UI_MENU_DLSS_CHARS_DESC] = "Reduz os rastros fracos atrás de personagens, animais e do que eles seguram em movimento: "
                                 "ali o DLSS usa menos dos quadros anteriores. Mais forte remove mais rastros e deixa essas "
@@ -2700,6 +2703,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
                                  "J：移动角色身后的拖影略少，闪烁略多。K：所有模式都用最清晰的模型。立即生效。",
     [UI_MENU_DLSS_PRESET_DEFAULT] = "自动", [UI_MENU_DLSS_PRESET_K] = "K（最清晰）",
     [UI_MENU_DLSS_PRESET_J] = "J（拖影更少）",
+    [UI_MENU_DLSS_PRESET_L] = "L (DLSS 4.5)", [UI_MENU_DLSS_PRESET_M] = "M (DLSS 4.5)",
     [UI_MENU_DLSS_CHARS] = "DLSS 角色拖影",
     [UI_MENU_DLSS_CHARS_DESC] = "减少移动中的角色、动物及其手持物品身后的淡淡拖影：DLSS 在这些位置少用之前的帧。越强拖影越少，"
                                 "这些边缘也略欠平滑。立即生效。",
@@ -2932,6 +2936,7 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_DLSS_PRESET_DEFAULT] = "Automatisch",
     [UI_MENU_DLSS_PRESET_K] = "K (schärfstes)",
     [UI_MENU_DLSS_PRESET_J] = "J (weniger Ghosting)",
+    [UI_MENU_DLSS_PRESET_L] = "L (DLSS 4.5)", [UI_MENU_DLSS_PRESET_M] = "M (DLSS 4.5)",
     [UI_MENU_DLSS_CHARS] = "DLSS-Spuren an Figuren",
     [UI_MENU_DLSS_CHARS_DESC] = "Verringert die schwachen Spuren hinter bewegten Figuren, Tieren und dem, was sie "
                                 "halten: DLSS nimmt dort weniger aus den vorigen Bildern. Eine stärkere Stufe "
@@ -3839,6 +3844,7 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_DLSS_PRESET_DEFAULT] = "Automatique",
     [UI_MENU_DLSS_PRESET_K] = "K (le plus net)",
     [UI_MENU_DLSS_PRESET_J] = "J (moins de traînées)",
+    [UI_MENU_DLSS_PRESET_L] = "L (DLSS 4.5)", [UI_MENU_DLSS_PRESET_M] = "M (DLSS 4.5)",
     [UI_MENU_DLSS_CHARS] = "Traînées DLSS des personnages",
     [UI_MENU_DLSS_CHARS_DESC] = "Réduit les légères traînées derrière les personnages et les animaux en mouvement et "
                                 "ce qu'ils tiennent : DLSS y reprend moins des images précédentes. Un niveau plus "
@@ -4761,6 +4767,7 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_DLSS_PRESET_DEFAULT] = "Automático",
     [UI_MENU_DLSS_PRESET_K] = "K (más nítido)",
     [UI_MENU_DLSS_PRESET_J] = "J (menos estelas)",
+    [UI_MENU_DLSS_PRESET_L] = "L (DLSS 4.5)", [UI_MENU_DLSS_PRESET_M] = "M (DLSS 4.5)",
     [UI_MENU_DLSS_CHARS] = "Estelas de personajes en DLSS",
     [UI_MENU_DLSS_CHARS_DESC] = "Reduce las leves estelas tras los personajes y animales en movimiento y lo que "
                                 "llevan: ahí DLSS toma menos de los fotogramas anteriores. Más fuerte elimina más "
@@ -5667,6 +5674,7 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_DLSS_PRESET_DEFAULT] = "Automatico",
     [UI_MENU_DLSS_PRESET_K] = "K (più nitido)",
     [UI_MENU_DLSS_PRESET_J] = "J (meno scie)",
+    [UI_MENU_DLSS_PRESET_L] = "L (DLSS 4.5)", [UI_MENU_DLSS_PRESET_M] = "M (DLSS 4.5)",
     [UI_MENU_DLSS_CHARS] = "Scie dei personaggi (DLSS)",
     [UI_MENU_DLSS_CHARS_DESC] = "Riduce le deboli scie dietro personaggi e animali in movimento e ciò che tengono in "
                                 "mano: lì DLSS prende meno dai fotogrammi precedenti. Più forte rimuove più scie e "
@@ -6580,6 +6588,7 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_DLSS_PRESET_DEFAULT] = "Automatisch",
     [UI_MENU_DLSS_PRESET_K] = "K (scherpst)",
     [UI_MENU_DLSS_PRESET_J] = "J (minder ghosting)",
+    [UI_MENU_DLSS_PRESET_L] = "L (DLSS 4.5)", [UI_MENU_DLSS_PRESET_M] = "M (DLSS 4.5)",
     [UI_MENU_DLSS_CHARS] = "DLSS-sporen van personages",
     [UI_MENU_DLSS_CHARS_DESC] = "Vermindert de vage sporen achter bewegende personages, dieren en wat ze vasthouden: "
                                 "DLSS neemt daar minder over van de vorige beelden. Een sterkere stand verwijdert "
@@ -7440,6 +7449,7 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_DLSS_PRESET_DEFAULT] = "自動",
     [UI_MENU_DLSS_PRESET_K] = "K (最もシャープ)",
     [UI_MENU_DLSS_PRESET_J] = "J (残像が少ない)",
+    [UI_MENU_DLSS_PRESET_L] = "L (DLSS 4.5)", [UI_MENU_DLSS_PRESET_M] = "M (DLSS 4.5)",
     [UI_MENU_DLSS_CHARS] = "DLSS のキャラクター残像",
     [UI_MENU_DLSS_CHARS_DESC] = "動くキャラクター、動物、それらが持つ物の後ろに出るかすかな残像を減らします: その部分では DLSS が前のフレームをあまり使いません。強くするほど残像が消えます"
                                 "が、その輪郭は少し滑らかさを失います。すぐに反映されます。",
@@ -8191,6 +8201,7 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_DLSS_PRESET_DEFAULT] = "자동",
     [UI_MENU_DLSS_PRESET_K] = "K (가장 선명)",
     [UI_MENU_DLSS_PRESET_J] = "J (잔상 적음)",
+    [UI_MENU_DLSS_PRESET_L] = "L (DLSS 4.5)", [UI_MENU_DLSS_PRESET_M] = "M (DLSS 4.5)",
     [UI_MENU_DLSS_CHARS] = "DLSS 캐릭터 잔상",
     [UI_MENU_DLSS_CHARS_DESC] = "움직이는 캐릭터와 동물, 그들이 든 물건 뒤의 희미한 잔상을 줄입니다. 그 부분에서는 DLSS가 이전 프레임을 덜 사용합니다. 강할수록 잔상이 더 "
                                 "사라지고 그 윤곽이 조금 덜 부드러워집니다. 즉시 적용됩니다.",
@@ -8930,6 +8941,7 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
                                  "dụng ngay.",
     [UI_MENU_DLSS_PRESET_DEFAULT] = "Automatic", [UI_MENU_DLSS_PRESET_K] = "K (sharpest)",
     [UI_MENU_DLSS_PRESET_J] = "J (less ghosting)",
+    [UI_MENU_DLSS_PRESET_L] = "L (DLSS 4.5)", [UI_MENU_DLSS_PRESET_M] = "M (DLSS 4.5)",
     [UI_MENU_DLSS_CHARS] = "Vệt mờ nhân vật DLSS",
     [UI_MENU_DLSS_CHARS_DESC] = "Giảm các vệt mờ nhạt phía sau nhân vật, động vật đang di chuyển và vật chúng cầm: DLSS lấy "
                                 "ít hơn từ các khung hình trước ở đó. Mạnh hơn xóa được nhiều vệt hơn nhưng làm các cạnh đó "

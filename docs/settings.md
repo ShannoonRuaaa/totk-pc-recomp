@@ -186,6 +186,12 @@ Many rows below are developer tools that only act together with another setting 
 
 ## Motion vectors and DLSS
 
+The Screen tab's **DLSS model** selector offers Automatic, K, J, L (DLSS 4.5) and M (DLSS 4.5).
+`dlss_preset` (default `default`) accepts `default`, `k`, `j`, `l` or `m`; L and M force that model in every
+DLSS mode, including DLAA. Automatic keeps K for DLAA, Quality and Balanced, M for Performance, and L for Ultra
+Performance. Changes apply immediately and restart DLSS history. L and M cost more GPU time, especially on RTX
+20/30 cards. They require a DLSS library supporting these presets, such as the SDK 310.9.1 library the setup downloads.
+
 | Setting | What it does | Effect of changing it | Safety |
 | --- | --- | --- | --- |
 | `dlaa_cam_jitter` (default `1`) | Game 1.4.3: `1` puts the jitter fed to DLSS into the game's camera (the projection's centre terms and the view-projection, where the game copies them into its camera blocks); `0` moves the viewport of the scene's draws instead, as on the other game versions. Needs `ubo_snapshot`. | With `0`, water seen at a low angle flickers with DLAA: the game's full-screen passes rebuild positions with a camera the scene was not drawn with; a test setting. | Caution |

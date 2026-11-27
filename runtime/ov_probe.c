@@ -262,7 +262,15 @@ static void probe_oe(void) {
         {NULL, "zh-CN", "zh-Hans"}, {NULL, "en-GB", "en-GB"}, {NULL, "ru", "ru"},       {"ja", "fr-FR", "ja"},
         {"en-US", NULL, "en-US"}, {"zh-CN", NULL, "zh-Hans"}, {"zh-TW", NULL, "zh-Hant"},
         {"zh-Hans", NULL, "zh-Hans"}, {"zh-Hant", NULL, "zh-Hant"}, {NULL, "pt-BR", br}, {NULL, "pt_BR.UTF-8", br},
-        {NULL, "pt-PT", br}, {NULL, "pt", br}, {"pt-BR", NULL, br}};
+        {NULL, "pt-PT", br}, {NULL, "pt", br}, {"pt-BR", NULL, br},
+        {NULL, "zh-Hans-TW", "zh-Hans"}, {NULL, "zh-Hans-HK", "zh-Hans"},
+        {NULL, "zh-Hans-MO", "zh-Hans"}, {NULL, "ZH_hAnS_tw", "zh-Hans"},
+        {NULL, "zh-Hant-CN", "zh-Hant"}, {NULL, "zh-TW", "zh-Hant"},
+        {NULL, "zh-HK", "zh-Hant"}, {NULL, "zh-MO", "zh-Hant"},
+        {NULL, "zh-CN-u-nu-hant", "zh-Hans"}, {NULL, "zh-TW-u-ca-gregory", "zh-Hant"},
+        {NULL, "en-GB-u-ca-gregory", "en-GB"}, {NULL, "fr-FR-u-ca-gregory", "fr"},
+        {NULL, "es-ES-u-nu-latn", "es"}, {NULL, "zh-CN-x-tw", "zh-Hans"},
+        {NULL, "zh-CN-x-hant", "zh-Hans"}, {"ja", "zh-Hans-TW", "ja"}};
     int bad = 0;
     char *settings_code = guest_alloc(8);
     printf("oe: configured language (TOTK_LANG=%s) is %s\n", keep_lang ? keep_lang : "", lang());

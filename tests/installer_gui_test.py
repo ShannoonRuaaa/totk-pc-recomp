@@ -366,8 +366,8 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual(default_game_language('ja'), 'ja')
         self.assertEqual(default_game_language('es-419'), 'es-419')
         self.assertEqual(default_game_language('fr-CA'), 'fr-CA')
-        for ui in ('ko', 'pt-BR'):
-            self.assertEqual(default_game_language(ui), 'en-US')
+        self.assertEqual(default_game_language('pt-BR'), 'pt-BR')
+        self.assertEqual(default_game_language('ko'), 'en-US')
 
     def test_posix_locale_picks_the_window_language(self):
         for loc, lang in (('ru_RU.UTF-8', 'ru'), ('pt_BR.UTF-8', 'pt-BR'), ('pt_PT.UTF-8', 'en'),

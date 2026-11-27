@@ -33,6 +33,7 @@ static Ov ovs[] = {
     // ov_system.c: nn::oe
     {"oe.Initialize", "_ZN2nn2oe10InitializeEv"},
     {"oe.GetDesiredLanguage", "_ZN2nn2oe18GetDesiredLanguageEv"},
+    {"settings.GetLanguageCode", "_ZN2nn8settings6detail15GetLanguageCodeEPNS0_12LanguageCodeE"},
     {"oe.SetPerformanceConfiguration", "_ZN2nn2oe27SetPerformanceConfigurationENS0_15PerformanceModeEi"},
     {"oe.SetCpuBoostMode", "_ZN2nn2oe15SetCpuBoostModeENS0_12CpuBoostModeE"},
     {"oe.GetOperationMode", "_ZN2nn2oe16GetOperationModeEv"},
@@ -254,33 +255,50 @@ static void set_live(const char *name, const char *value) {
 static void probe_oe(void) {
     char *keep_lang = cfg_get("TOTK_LANG") ? strdup(cfg_get("TOTK_LANG")) : NULL;
     char *keep_locale = cfg_get("TOTK_LOCALE") ? strdup(cfg_get("TOTK_LOCALE")) : NULL;
-    static const struct { const char *lang, *locale, *want; } cases[] = {
+    const char *br = RT_V143 ? "pt-BR" : "en-US";   // the only Portuguese text, Brazil's, is in 1.4.3 only
+    const struct { const char *lang, *locale, *want; } cases[] = {
         {NULL, "en-US", "en-US"}, {NULL, "be-BY", "en-US"}, {NULL, "xx", "en-US"},     {NULL, "ja-JP", "ja"},
         {NULL, "fr-CA", "fr-CA"}, {NULL, "es-MX", "es-419"}, {NULL, "es_ES", "es"},     {NULL, "zh-Hant-TW", "zh-Hant"},
         {NULL, "zh-CN", "zh-Hans"}, {NULL, "en-GB", "en-GB"}, {NULL, "ru", "ru"},       {"ja", "fr-FR", "ja"},
         {"en-US", NULL, "en-US"}, {"zh-CN", NULL, "zh-Hans"}, {"zh-TW", NULL, "zh-Hant"},
-        {"zh-Hans", NULL, "zh-Hans"}, {"zh-Hant", NULL, "zh-Hant"}};
+        {"zh-Hans", NULL, "zh-Hans"}, {"zh-Hant", NULL, "zh-Hant"}, {NULL, "pt-BR", br}, {NULL, "pt_BR.UTF-8", br},
+        {NULL, "pt-PT", br}, {NULL, "pt", br}, {"pt-BR", NULL, br},
+        {NULL, "zh-Hans-TW", "zh-Hans"}, {NULL, "zh-Hans-HK", "zh-Hans"},
+        {NULL, "zh-Hans-MO", "zh-Hans"}, {NULL, "ZH_hAnS_tw", "zh-Hans"},
+        {NULL, "zh-Hant-CN", "zh-Hant"}, {NULL, "zh-TW", "zh-Hant"},
+        {NULL, "zh-HK", "zh-Hant"}, {NULL, "zh-MO", "zh-Hant"},
+        {NULL, "zh-CN-u-nu-hant", "zh-Hans"}, {NULL, "zh-TW-u-ca-gregory", "zh-Hant"},
+        {NULL, "en-GB-u-ca-gregory", "en-GB"}, {NULL, "fr-FR-u-ca-gregory", "fr"},
+        {NULL, "es-ES-u-nu-latn", "es"}, {NULL, "zh-CN-x-tw", "zh-Hans"},
+        {NULL, "zh-CN-x-hant", "zh-Hans"}, {"ja", "zh-Hans-TW", "ja"}};
     int bad = 0;
+    char *settings_code = guest_alloc(8);
     printf("oe: configured language (TOTK_LANG=%s) is %s\n", keep_lang ? keep_lang : "", lang());
     for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
-        set_env("TOTK_LANG", cases[i].lang);
-        set_env("TOTK_LOCALE", cases[i].locale);
+        // The ini's language must not mask the locale case. Restore both effective settings after the probe.
+        set_live("TOTK_LANG", cases[i].lang);
+        set_live("TOTK_LOCALE", cases[i].locale);
         const char *got = lang();
         if (strcmp(got, cases[i].want)) {
             bad++;
             printf("  FAIL: language for TOTK_LANG=%s TOTK_LOCALE=%s is %s, not %s\n", cases[i].lang ? cases[i].lang : "",
                    cases[i].locale ? cases[i].locale : "", got, cases[i].want);
         }
+        memset(settings_code, 0xff, 8);
+        CHECK(CALL("settings.GetLanguageCode", U(settings_code)) == 0 &&
+                  !strncmp(settings_code, cases[i].want, 8),
+              "settings language for TOTK_LANG=%s TOTK_LOCALE=%s disagrees with %s",
+              cases[i].lang ? cases[i].lang : "", cases[i].locale ? cases[i].locale : "", cases[i].want);
     }
-    set_env("TOTK_LANG", NULL);
-    set_env("TOTK_LOCALE", NULL);
+    set_live("TOTK_LANG", NULL);
+    set_live("TOTK_LOCALE", NULL);
     char sys[16];
     snprintf(sys, sizeof sys, "%s", lang());
-    set_env("TOTK_LOCALE", "en-US");
+    set_live("TOTK_LOCALE", "en-US");
     char def[16];
     snprintf(def, sizeof def, "%s", lang());
-    set_env("TOTK_LANG", keep_lang);
-    set_env("TOTK_LOCALE", keep_locale);
+    set_live("TOTK_LANG", keep_lang);
+    set_live("TOTK_LOCALE", keep_locale);
     free(keep_lang);
     free(keep_locale);
     checks++;
@@ -1017,8 +1035,8 @@ static void probe_fonts(void) {
 // overlay formats, the software keyboard keeps its game-language rows, and menu_text follows TOTK_MENU_LANG.
 static void probe_menu_text(void) {
     static const char *const langs[] = {"en", "ja", "fr", "de", "it", "es", "nl", "pt", "ru", "zh-Hans", "zh-Hant", "ko",
-                                        "pt-BR", "vi"};
-    static const char *const menu_langs[] = {"de", "fr", "es", "it", "nl", "ja", "ko", "vi"};
+                                        "pt-BR", "vi", "fr-CA"};
+    static const char *const menu_langs[] = {"de", "fr", "fr-CA", "es", "es-419", "it", "nl", "ja", "ko", "vi"};
     for (int id = UI_MENU_FIRST; id <= UI_MENU_LAST_ID; id++) {
         CHECK(ui_text_defined("en", (UiTextId)id) && ui_text_defined("ru", (UiTextId)id) &&
               ui_text_defined("pt-BR", (UiTextId)id) && ui_text_defined("vi", (UiTextId)id),
@@ -1030,12 +1048,14 @@ static void probe_menu_text(void) {
               strlen(ui_text_in("ru", (UiTextId)id)) + 256 < UI_DESC_BYTES &&
               strlen(ui_text_in("pt-BR", (UiTextId)id)) + 256 < UI_DESC_BYTES &&
               strlen(ui_text_in("zh-Hans", (UiTextId)id)) + 256 < UI_DESC_BYTES &&
+              strlen(ui_text_in("zh-Hant", (UiTextId)id)) + 256 < UI_DESC_BYTES &&
               strlen(ui_text_in("vi", (UiTextId)id)) + 256 < UI_DESC_BYTES,
               "menu text id %d is too long for the description pane", id);
         for (size_t i = 0; i < sizeof menu_langs / sizeof *menu_langs; i++)
             CHECK(strlen(ui_text_in(menu_langs[i], (UiTextId)id)) + 256 < UI_DESC_BYTES,
                   "menu text id %d is too long for the description pane in %s", id, menu_langs[i]);
         CHECK(ui_text_defined("zh-Hans", (UiTextId)id), "menu text id %d lacks Simplified Chinese", id);
+        CHECK(ui_text_defined("zh-Hant", (UiTextId)id), "menu text id %d lacks Traditional Chinese", id);
     }
     CHECK(!ui_text_defined("en", UI_TEXT_COUNT) && !*ui_text_in("ru", UI_TEXT_COUNT), "an id past the catalog gives text");
     // the other game languages have their own menu text; Traditional Chinese falls back to English in the catalog
@@ -1045,8 +1065,11 @@ static void probe_menu_text(void) {
         CHECK(strstr(ui_text_in(menu_langs[i], UI_MENU_OV_GAME_PCT), "%.0f%%"), "%s overlay format lost its conversion",
               menu_langs[i]);
     }
-    CHECK(!strcmp(ui_text_in("zh-Hant", UI_MENU_CONTINUE), ui_text_in("en", UI_MENU_CONTINUE)),
-          "zh-Hant menu text is not English");
+    CHECK(ui_text_defined("zh-Hant", UI_MENU_CONTINUE) &&
+              strcmp(ui_text_in("zh-Hant", UI_MENU_CONTINUE), ui_text_in("en", UI_MENU_CONTINUE)) &&
+              strcmp(ui_text_in("zh-Hant", UI_MENU_CONTINUE), ui_text_in("zh-Hans", UI_MENU_CONTINUE)),
+          "zh-Hant menu text falls back to English or Simplified Chinese");
+    CHECK(strstr(ui_text_in("zh-Hant", UI_MENU_OV_GAME_PCT), "%.0f%%"), "zh-Hant overlay format lost its conversion");
     CHECK(!strcmp(ui_text_in("ru", UI_SWKBD_OK), "ОК") && !strcmp(ui_text_in("de", UI_SWKBD_CANCEL), "Abbrechen") &&
           !strcmp(ui_text_in("en", UI_SWKBD_OK), "OK"), "keyboard texts changed");
     // language names: the same string in every row
@@ -1093,20 +1116,121 @@ static void probe_menu_text(void) {
     CHECK(menu_text(UI_MENU_TITLE) == ui_text_in("ja", UI_MENU_TITLE), "menu_text ignores MENU_LANG=ja");
     cfg_set("TOTK_MENU_LANG", "de-DE");
     CHECK(menu_text(UI_MENU_TITLE) == ui_text_in("de", UI_MENU_TITLE), "menu_text ignores MENU_LANG=de-DE");
-    // Traditional Chinese (zh-TW, zh-HK) reads the Simplified Chinese menu
+    // Canadian French uses its own typography and the French row for unchanged strings.
+    cfg_set("TOTK_MENU_LANG", "fr-CA");
+    CHECK(menu_text(UI_MENU_FULLSCREEN_DESC) == ui_text_in("fr-CA", UI_MENU_FULLSCREEN_DESC) &&
+              strcmp(ui_text_in("fr-CA", UI_MENU_FULLSCREEN_DESC), ui_text_in("fr", UI_MENU_FULLSCREEN_DESC)),
+          "fr-CA does not get its own text");
+    CHECK(menu_text(UI_MENU_TITLE) == ui_text_in("fr", UI_MENU_TITLE), "fr-CA does not fall back to the fr row");
+    CHECK(!strstr(ui_text_in("fr-CA", UI_MENU_FULLSCREEN_DESC), " ;"), "fr-CA keeps a space before a semicolon");
+    CHECK(ui_text_in("fr-CA", UI_SWKBD_CANCEL) == ui_text_in("fr", UI_SWKBD_CANCEL) &&
+              strcmp(ui_text_in("fr-CA", UI_SWKBD_CANCEL), ui_text_in("en", UI_SWKBD_CANCEL)),
+          "fr-CA keyboard does not use the French row");
+    cfg_set("TOTK_MENU_LANG", "fr-BE");
+    CHECK(menu_text(UI_MENU_TITLE) == ui_text_in("fr", UI_MENU_TITLE), "fr-BE does not get the fr menu");
+    // Spanish: Spain reads es, every other region the Latin American row.
+    cfg_set("TOTK_MENU_LANG", "es-MX");
+    CHECK(menu_text(UI_MENU_CONTINUE) == ui_text_in("es-419", UI_MENU_CONTINUE), "es-MX does not get the es-419 menu");
+    cfg_set("TOTK_MENU_LANG", "es-ES");
+    CHECK(menu_text(UI_MENU_CONTINUE) == ui_text_in("es", UI_MENU_CONTINUE), "es-ES does not get the es menu");
+    CHECK(strcmp(ui_text_in("es-419", UI_MENU_RUMBLE_STRENGTH_DESC), ui_text_in("es", UI_MENU_RUMBLE_STRENGTH_DESC)),
+          "es-419 shows the Spain Spanish text");
+    // Scripts and extension/private-use subtags do not replace the region.
+    static const struct { const char *locale, *want; } spanish_locales[] = {
+        {"es-Latn-ES.UTF-8", "es"},
+        {"ES-latn-es", "es"},
+        {"es-ES-u-ca-gregory", "es"},
+        {"es-Latn-MX", "es-419"},
+        {"es-419", "es-419"},
+        {"es-Latn", "es"},
+        {"es-u-nu-latn", "es"},
+        {"es-x-mx", "es"},
+        {"es-ES-x-mx", "es"},
+        {"es-u-rg-MX", "es"},
+        {"es-MX-u-rg-eszzzz", "es-419"},
+        {"es.UTF-8@mexican", "es"},
+    };
+    for (size_t i = 0; i < sizeof spanish_locales / sizeof *spanish_locales; i++) {
+        const char *locale = spanish_locales[i].locale, *want = spanish_locales[i].want;
+        CHECK(!strcmp(ui_text_lang(locale), want), "catalog for %s is not %s", locale, want);
+        set_live("TOTK_MENU_LANG", locale);
+        CHECK(menu_text(UI_MENU_RUMBLE_STRENGTH_DESC) == ui_text_in(want, UI_MENU_RUMBLE_STRENGTH_DESC),
+              "menu text for MENU_LANG=%s is not %s", locale, want);
+    }
+    set_live("TOTK_MENU_LANG", "");
+    // Scripts and extension/private-use subtags do not replace the region.
+    static const struct { const char *locale, *want; } french_locales[] = {
+        {"fr-Latn-CA.UTF-8", "fr-CA"},
+        {"FR-latn-ca", "fr-CA"},
+        {"fr-CA-u-ca-gregory", "fr-CA"},
+        {"fr-Latn-FR", "fr"},
+        {"fr-Latn", "fr"},
+        {"fr-u-ca-gregory", "fr"},
+        {"fr-x-ca", "fr"},
+        {"fr-FR-u-ca-gregory", "fr"},
+        {"fr-FR-x-ca", "fr"},
+        {"fr.UTF-8@canadian", "fr"},
+    };
+    for (size_t i = 0; i < sizeof french_locales / sizeof *french_locales; i++) {
+        const char *locale = french_locales[i].locale, *want = french_locales[i].want;
+        CHECK(!strcmp(ui_text_lang(locale), want), "catalog for %s is not %s", locale, want);
+        set_live("TOTK_MENU_LANG", locale);
+        CHECK(menu_text(UI_MENU_FULLSCREEN_DESC) == ui_text_in(want, UI_MENU_FULLSCREEN_DESC),
+              "menu text for MENU_LANG=%s is not %s", locale, want);
+    }
+    set_live("TOTK_MENU_LANG", "");
+    static const struct { const char *locale, *want; } portuguese_locales[] = {
+        {"pt-BR", "pt-BR"},
+        {"pt-Latn-BR", "pt-BR"},
+        {"PT_latn_br", "pt-BR"},
+        {"pt_BR.UTF-8", "pt-BR"},
+        {"pt-BR-u-ca-gregory", "pt-BR"},
+        {"pt-BR-x-pt", "pt-BR"},
+        {"pt-Latn", "pt"},
+        {"pt-PT-u-rg-brzzzz", "pt"},
+        {"pt-u-rg-BR", "pt"},
+        {"pt-x-BR", "pt"},
+        {"pt_BRazil", "pt"},
+        {"pt_Latn_PT.UTF-8", "pt"},
+    };
+    for (size_t i = 0; i < sizeof portuguese_locales / sizeof *portuguese_locales; i++) {
+        const char *locale = portuguese_locales[i].locale, *want = portuguese_locales[i].want;
+        CHECK(!strcmp(ui_text_lang(locale), want), "catalog for %s is not %s", locale, want);
+        set_live("TOTK_MENU_LANG", locale);
+        CHECK(!strcmp(menu_text(UI_MENU_TITLE), ui_text_in(want, UI_MENU_TITLE)),
+              "menu text for MENU_LANG=%s is not %s", locale, want);
+    }
+    set_live("TOTK_MENU_LANG", "");
+    // Traditional Chinese (zh-TW, zh-HK, zh-MO) reads the Traditional Chinese menu, other Chinese the Simplified one
+    cfg_set("TOTK_MENU_LANG", "zh-Hant");
+    CHECK(menu_text(UI_MENU_TITLE) == ui_text_in("zh-Hant", UI_MENU_TITLE), "menu_text ignores MENU_LANG=zh-Hant");
+    CHECK(strcmp(ui_text_in("zh-Hant", UI_MENU_TITLE), ui_text_in("zh-Hans", UI_MENU_TITLE)), "zh-Hant shows zh-Hans text");
     cfg_set("TOTK_MENU_LANG", "zh-TW");
-    CHECK(menu_text(UI_MENU_TITLE) == ui_text_in("zh-Hans", UI_MENU_TITLE), "zh-TW does not get the zh-Hans menu");
+    CHECK(menu_text(UI_MENU_TITLE) == ui_text_in("zh-Hant", UI_MENU_TITLE), "zh-TW does not get the zh-Hant menu");
+    cfg_set("TOTK_MENU_LANG", "zh-HK");
+    CHECK(menu_text(UI_MENU_TITLE) == ui_text_in("zh-Hant", UI_MENU_TITLE), "zh-HK does not get the zh-Hant menu");
+    cfg_set("TOTK_MENU_LANG", "zh-SG");
+    CHECK(menu_text(UI_MENU_TITLE) == ui_text_in("zh-Hans", UI_MENU_TITLE), "zh-SG does not get the zh-Hans menu");
+    static const struct { const char *locale, *want; } menu_locales[] = {
+        {"zh-Hant-TW", "zh-Hant"}, {"zh-Hant-CN", "zh-Hant"}, {"zh-Hans-TW", "zh-Hans"},
+        {"zh-Hans-HK", "zh-Hans"}, {"zh-Hans-MO", "zh-Hans"}, {"ZH_hAnS_tw", "zh-Hans"},
+        {"zh_TW.UTF-8", "zh-Hant"}, {"zh_CN.UTF-8", "zh-Hans"},
+        {"zh-CN-u-nu-hant", "zh-Hans"}, {"zh-TW-u-ca-gregory", "zh-Hant"},
+        {"zh-CN-x-tw", "zh-Hans"}, {"zh-CN-x-hant", "zh-Hans"}, {"zh_CN.UTF-8@hant", "zh-Hans"},
+        {"zh", "zh-Hans"}, {"de-DE", "de"}, {"pt", "en"}, {"xx", "en"}, {"", "en"},
+    };
+    for (size_t i = 0; i < sizeof menu_locales / sizeof *menu_locales; i++) {
+        const char *locale = menu_locales[i].locale, *want = menu_locales[i].want;
+        CHECK(!strcmp(ui_text_menu_lang(locale), want), "menu catalog for locale %s is not %s", locale, want);
+        cfg_set("TOTK_MENU_LANG", locale);
+        if (*locale)   // an empty setting follows the actual system UI locale, checked below
+            CHECK(!strcmp(menu_text_lang(), want) && menu_text(UI_MENU_TITLE) == ui_text_in(want, UI_MENU_TITLE),
+                  "menu text for MENU_LANG=%s is not %s", locale, want);
+    }
     cfg_set("TOTK_MENU_LANG", "");
-    // the system language as ui_text.c resolve_menu_lang takes it: the tag, else its base language (ru-RU: ru), else
-    // Simplified Chinese for any Chinese, else en
-    const char *sys_lang = ui_text_lang(plat_ui_language());
-    char sys_base[16] = "";
-    size_t base_n = strcspn(sys_lang, "-");
-    if (sys_lang[base_n] && base_n < sizeof sys_base) memcpy(sys_base, sys_lang, base_n);
-    const char *auto_lang = ui_text_defined(sys_lang, UI_MENU_TITLE)                    ? sys_lang
-                            : *sys_base && ui_text_defined(sys_base, UI_MENU_TITLE) ? sys_base
-                            : !strncmp(sys_lang, "zh", 2)                           ? "zh-Hans"
-                                                                                    : "en";
+    // The same locale selector serves the automatic route; the table above checks its choices independently of the
+    // host's UI language. Here check that clearing the setting restores that host's selection.
+    const char *auto_lang = ui_text_menu_lang(plat_ui_language());
     CHECK(menu_text(UI_MENU_CONTINUE) == ui_text_in(auto_lang, UI_MENU_CONTINUE), "menu_text auto ignores the system language");
 }
 

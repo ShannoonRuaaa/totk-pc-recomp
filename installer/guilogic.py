@@ -24,22 +24,31 @@ from . import state as statefile
 from .events import render
 
 TEXT = Path(__file__).resolve().parent / 'text'
-UI_LANGUAGES = ('en', 'ru', 'pt-BR', 'zh-Hans', 'de', 'fr', 'es', 'it', 'nl', 'ja', 'ko', 'vi')
+UI_LANGUAGES = ('en', 'ru', 'pt-BR', 'zh-Hans', 'zh-Hant', 'de', 'fr', 'fr-CA', 'es', 'es-419', 'it', 'nl', 'ja', 'ko', 'vi')
 # what the language switch in the window's corner shows for each
 UI_LANGUAGE_LABELS = {'en': 'English', 'ru': 'Русский', 'pt-BR': 'Português (Brasil)', 'zh-Hans': '简体中文',
-                      'de': 'Deutsch', 'fr': 'Français', 'es': 'Español', 'it': 'Italiano', 'nl': 'Nederlands',
+                      'zh-Hant': '繁體中文',
+                      'de': 'Deutsch', 'fr': 'Français', 'fr-CA': 'Français (Canada)', 'es': 'Español',
+                      'es-419': 'Español (Latinoamérica)',
+                      'it': 'Italiano', 'nl': 'Nederlands',
                       'ja': '日本語', 'ko': '한국어', 'vi': 'Tiếng Việt'}
 STEP_ORDER = ('check', 'kit', 'fonts', 'extract', 'lift', 'compile', 'prepare', 'pc_prompts', 'shapes', 'dlss',
               'fsr', 'cleanup')
 # message parameter -> catalog id prefix of the names that replace its raw values
 PARAM_NAMES = {'lang': 'lang.', 'known': 'lang.', 'step': 'step.', 'input': 'param.input.'}
 LANG_PT_BR = 0x0416   # Portuguese (Brazil), the whole LANGID: Portugal's Portuguese stays English
+# Chinese of Taiwan, Hong Kong and Macau (whole LANGIDs) reads Traditional Chinese; the other Chinese LANGIDs (China,
+# Singapore) take PRIMARY_LANGS' Simplified Chinese.
+LANG_ZH_HANT = (0x0404, 0x0c04, 0x1404)
+LANG_ES_ES = (0x040a, 0x0c0a)   # Spanish of Spain (traditional and modern sort); every other Spanish LANGID: es-419
+LANG_FR_CA = 0x0c0c   # French (Canada), the whole LANGID: the other French LANGIDs stay French
 # primary language id in a Windows LANGID -> window language, for the languages whose every region gets the same text.
-# Every Chinese gets Simplified Chinese: the setup has no Traditional Chinese text, as the in-game menu has none.
 PRIMARY_LANGS = {0x04: 'zh-Hans', 0x19: 'ru', 0x07: 'de', 0x0c: 'fr', 0x0a: 'es', 0x10: 'it', 0x13: 'nl', 0x11: 'ja',
                  0x12: 'ko', 0x2a: 'vi'}
 # window language -> the game language the form starts with (default_game_language)
-GAME_LANGUAGE_FOR_UI = {'ru': 'ru', 'de': 'de', 'fr': 'fr', 'es': 'es', 'it': 'it', 'nl': 'nl', 'ja': 'ja'}
+GAME_LANGUAGE_FOR_UI = {'ru': 'ru', 'pt-BR': 'pt-BR', 'de': 'de', 'fr': 'fr', 'fr-CA': 'fr-CA', 'es': 'es',
+                        'es-419': 'es-419', 'it': 'it', 'nl': 'nl',
+                        'ja': 'ja'}
 
 
 def load_texts(lang):
@@ -101,21 +110,50 @@ def windows_ui_language():
 
 def ui_language_for_locale(loc):
     """The window language for a POSIX locale such as 'de_AT.UTF-8': its language, Brazilian Portuguese only for
-    pt_BR, Simplified Chinese for every Chinese, else English."""
+    pt_BR, Traditional Chinese for zh_TW, zh_HK, zh_MO and zh_Hant, Simplified Chinese for other Chinese, else
+    English."""
     loc = loc.lower().replace('-', '_')
-    if loc.startswith('pt_br'):
-        return 'pt-BR'
+    parts = loc.split('.')[0].split('@')[0].split('_')
+    if parts[0] in ('pt', 'es', 'fr'):
+        region = ''
+        for part in parts[1:]:
+            if len(part) == 1:   # extensions/private use do not select the region
+                break
+            if (len(part) == 2 and part.isalpha()) or (len(part) == 3 and part.isdigit()):
+                region = part
+                break
+        if parts[0] == 'pt':
+            return 'pt-BR' if region == 'br' else 'en'
+        if parts[0] == 'fr':
+            return 'fr-CA' if region == 'ca' else 'fr'
+        return 'es-419' if region and region != 'es' else 'es'
     lang = loc.split('_')[0].split('.')[0]
-    if lang == 'zh':
-        return 'zh-Hans'
+    if parts[0] == 'zh':
+        script, region = '', ''
+        for part in parts[1:]:
+            if len(part) == 1:   # extensions and private use do not change the locale's script or region
+                break
+            if len(part) == 4 and not script:
+                script = part
+            elif len(part) == 2 and not region:
+                region = part
+        if script in ('hans', 'hant'):
+            return 'zh-Hans' if script == 'hans' else 'zh-Hant'
+        return 'zh-Hant' if region in ('tw', 'hk', 'mo') else 'zh-Hans'
     return lang if lang in PRIMARY_LANGS.values() else 'en'
 
 
 def ui_language_for_langid(langid):
     """The window language for a Windows LANGID: by its primary language (PRIMARY_LANGS), Brazilian Portuguese only
-    for pt-BR (Portugal's stays English), else 'en'."""
+    for pt-BR (Portugal's stays English), Traditional Chinese for Taiwan, Hong Kong and Macau, else 'en'."""
     if langid == LANG_PT_BR:
         return 'pt-BR'
+    if langid in LANG_ZH_HANT:
+        return 'zh-Hant'
+    if langid == LANG_FR_CA:
+        return 'fr-CA'
+    if langid & 0x3ff == 0x0a and langid not in LANG_ES_ES:
+        return 'es-419'
     return PRIMARY_LANGS.get(langid & 0x3ff, 'en')
 
 
@@ -123,7 +161,8 @@ def default_game_language(ui):
     """The game language the form starts with: the window's own when the game has it. A Chinese or Korean window
     still starts with English: that game text needs the Switch shared fonts (ini.NEED_SHARED_FONTS), which the setup
     extracts only from a firmware folder, and the game stops when they are missing; the player can still pick it.
-    The game has no Brazilian Portuguese, so that window starts with English too."""
+    A Brazilian Portuguese window starts with pt-BR: 1.4.3 has that text, and on an older build, which lacks it, the
+    game reads pt-BR as en-US (runtime/ov_system.c ov_language)."""
     return GAME_LANGUAGE_FOR_UI.get(ui, 'en-US')
 
 

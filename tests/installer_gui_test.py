@@ -316,6 +316,7 @@ class CatalogTest(unittest.TestCase):
 
     def test_codes_become_names(self):
         for lang, korean in (('en', 'Korean'), ('ru', 'Корейский'), ('pt-BR', 'Coreano'), ('zh-Hans', '韩语'),
+                             ('zh-Hant', '韓語'),
                              ('de', 'Koreanisch'), ('fr', 'Coréen'), ('es', 'Coreano'), ('it', 'Coreano'),
                              ('nl', 'Koreaans'), ('ja', '韓国語'), ('ko', '한국어')):
             cat = Catalog(lang)
@@ -351,23 +352,67 @@ class CatalogTest(unittest.TestCase):
     def test_windows_langid_picks_the_window_language(self):
         for langid, lang in ((0x0419, 'ru'), (0x0819, 'ru'), (0x0416, 'pt-BR'), (0x0816, 'en'),
                              (0x0804, 'zh-Hans'), (0x1004, 'zh-Hans'),
-                             (0x0404, 'zh-Hans'), (0x0c04, 'zh-Hans'), (0x1404, 'zh-Hans'), (0x0409, 'en'),
-                             (0x0407, 'de'), (0x0c07, 'de'), (0x040c, 'fr'), (0x0c0c, 'fr'), (0x0c0a, 'es'),
-                             (0x080a, 'es'), (0x0410, 'it'), (0x0413, 'nl'), (0x0813, 'nl'), (0x0411, 'ja'),
+                             (0x0404, 'zh-Hant'), (0x0c04, 'zh-Hant'), (0x1404, 'zh-Hant'), (0x0409, 'en'),
+                             (0x0407, 'de'), (0x0c07, 'de'), (0x040c, 'fr'), (0x0c0c, 'fr-CA'), (0x080c, 'fr'), (0x0c0a, 'es'),
+                             (0x080a, 'es-419'), (0x2c0a, 'es-419'), (0x040a, 'es'), (0x0410, 'it'),
+                             (0x0413, 'nl'), (0x0813, 'nl'), (0x0411, 'ja'),
                              (0x0412, 'ko'), (0x041d, 'en')):
             self.assertEqual(ui_language_for_langid(langid), lang, hex(langid))
 
     def test_chinese_window_starts_with_a_game_language_that_needs_no_shared_fonts(self):
         self.assertEqual(default_game_language('zh-Hans'), 'en-US')
+        self.assertEqual(default_game_language('zh-Hant'), 'en-US')
         self.assertEqual(default_game_language('ru'), 'ru')
         self.assertEqual(default_game_language('ja'), 'ja')
-        for ui in ('ko', 'pt-BR'):
-            self.assertEqual(default_game_language(ui), 'en-US')
+        self.assertEqual(default_game_language('es-419'), 'es-419')
+        self.assertEqual(default_game_language('fr-CA'), 'fr-CA')
+        self.assertEqual(default_game_language('pt-BR'), 'pt-BR')
+        self.assertEqual(default_game_language('ko'), 'en-US')
 
     def test_posix_locale_picks_the_window_language(self):
         for loc, lang in (('ru_RU.UTF-8', 'ru'), ('pt_BR.UTF-8', 'pt-BR'), ('pt_PT.UTF-8', 'en'),
-                          ('zh_CN.UTF-8', 'zh-Hans'), ('zh_TW.UTF-8', 'zh-Hans'), ('zh_HK', 'zh-Hans'),
-                          ('de_AT.UTF-8', 'de'), ('fr_CA', 'fr'), ('ja_JP.UTF-8', 'ja'), ('ko_KR.UTF-8', 'ko'),
+                          ('zh_CN.UTF-8', 'zh-Hans'), ('zh_TW.UTF-8', 'zh-Hant'), ('zh_HK', 'zh-Hant'),
+                          ('zh_MO.UTF-8', 'zh-Hant'), ('zh_SG.UTF-8', 'zh-Hans'), ('zh_Hant_TW', 'zh-Hant'),
+                          ('zh_Hant_CN.UTF-8', 'zh-Hant'), ('zh_Hans_TW.UTF-8', 'zh-Hans'),
+                          ('zh_Hans_HK', 'zh-Hans'), ('zh_Hans_MO', 'zh-Hans'), ('ZH_hAnS_tw', 'zh-Hans'),
+                          ('zh_CN_u_nu_hant', 'zh-Hans'), ('zh_TW_u_ca_gregory', 'zh-Hant'),
+                          ('zh_CN_x_tw', 'zh-Hans'), ('zh_CN_x_hant', 'zh-Hans'),
+                          ('zh_CN.UTF-8@hant', 'zh-Hans'), ('zh@hant', 'zh-Hans'),
+                          ('de_AT.UTF-8', 'de'), ('fr_CA', 'fr-CA'), ('fr_BE.UTF-8', 'fr'), ('ja_JP.UTF-8', 'ja'), ('ko_KR.UTF-8', 'ko'),
+                          ('es_ES.UTF-8', 'es'), ('es_MX.UTF-8', 'es-419'), ('es_AR', 'es-419'), ('es', 'es'),
+                          ('es_Latn_ES.UTF-8', 'es'),
+                          ('ES_latn_es', 'es'),
+                          ('es_ES_u_ca_gregory', 'es'),
+                          ('es_Latn_MX', 'es-419'),
+                          ('es_419', 'es-419'),
+                          ('es_Latn', 'es'),
+                          ('es_u_nu_latn', 'es'),
+                          ('es_x_mx', 'es'),
+                          ('es_ES_x_mx', 'es'),
+                          ('es_u_rg_MX', 'es'),
+                          ('es_MX_u_rg_eszzzz', 'es-419'),
+                          ('es.UTF-8@mexican', 'es'),
+                          ('fr_Latn_CA.UTF-8', 'fr-CA'),
+                          ('FR_latn_ca', 'fr-CA'),
+                          ('fr_CA_u_ca_gregory', 'fr-CA'),
+                          ('fr_Latn_FR', 'fr'),
+                          ('fr_Latn', 'fr'),
+                          ('fr_u_ca_gregory', 'fr'),
+                          ('fr_x_ca', 'fr'),
+                          ('fr_FR_u_ca_gregory', 'fr'),
+                          ('fr_FR_x_ca', 'fr'),
+                          ('fr.UTF-8@canadian', 'fr'),
+                          ('pt-Latn-BR', 'pt-BR'),
+                          ('PT_latn_br', 'pt-BR'),
+                          ('pt_BR.UTF-8', 'pt-BR'),
+                          ('pt-BR-u-ca-gregory', 'pt-BR'),
+                          ('pt-BR-x-pt', 'pt-BR'),
+                          ('pt-Latn', 'en'),
+                          ('pt-PT-u-rg-brzzzz', 'en'),
+                          ('pt-u-rg-BR', 'en'),
+                          ('pt-x-BR', 'en'),
+                          ('pt_BRazil', 'en'),
+                          ('pt_Latn_PT.UTF-8', 'en'),
                           ('nl', 'nl'), ('C.UTF-8', 'en'), ('', 'en'), ('sv_SE.UTF-8', 'en')):
             self.assertEqual(ui_language_for_locale(loc), lang, loc)
 

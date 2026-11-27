@@ -24,11 +24,12 @@ from . import state as statefile
 from .events import render
 
 TEXT = Path(__file__).resolve().parent / 'text'
-UI_LANGUAGES = ('en', 'ru', 'pt-BR', 'zh-Hans', 'zh-Hant', 'de', 'fr', 'es', 'it', 'nl', 'ja', 'ko', 'vi')
+UI_LANGUAGES = ('en', 'ru', 'pt-BR', 'zh-Hans', 'zh-Hant', 'de', 'fr', 'es', 'es-419', 'it', 'nl', 'ja', 'ko', 'vi')
 # what the language switch in the window's corner shows for each
 UI_LANGUAGE_LABELS = {'en': 'English', 'ru': 'Русский', 'pt-BR': 'Português (Brasil)', 'zh-Hans': '简体中文',
                       'zh-Hant': '繁體中文',
-                      'de': 'Deutsch', 'fr': 'Français', 'es': 'Español', 'it': 'Italiano', 'nl': 'Nederlands',
+                      'de': 'Deutsch', 'fr': 'Français', 'es': 'Español', 'es-419': 'Español (Latinoamérica)',
+                      'it': 'Italiano', 'nl': 'Nederlands',
                       'ja': '日本語', 'ko': '한국어', 'vi': 'Tiếng Việt'}
 STEP_ORDER = ('check', 'kit', 'fonts', 'extract', 'lift', 'compile', 'prepare', 'pc_prompts', 'shapes', 'dlss',
               'fsr', 'cleanup')
@@ -38,11 +39,13 @@ LANG_PT_BR = 0x0416   # Portuguese (Brazil), the whole LANGID: Portugal's Portug
 # Chinese of Taiwan, Hong Kong and Macau (whole LANGIDs) reads Traditional Chinese; the other Chinese LANGIDs (China,
 # Singapore) take PRIMARY_LANGS' Simplified Chinese.
 LANG_ZH_HANT = (0x0404, 0x0c04, 0x1404)
+LANG_ES_ES = (0x040a, 0x0c0a)   # Spanish of Spain (traditional and modern sort); every other Spanish LANGID: es-419
 # primary language id in a Windows LANGID -> window language, for the languages whose every region gets the same text.
 PRIMARY_LANGS = {0x04: 'zh-Hans', 0x19: 'ru', 0x07: 'de', 0x0c: 'fr', 0x0a: 'es', 0x10: 'it', 0x13: 'nl', 0x11: 'ja',
                  0x12: 'ko', 0x2a: 'vi'}
 # window language -> the game language the form starts with (default_game_language)
-GAME_LANGUAGE_FOR_UI = {'ru': 'ru', 'de': 'de', 'fr': 'fr', 'es': 'es', 'it': 'it', 'nl': 'nl', 'ja': 'ja'}
+GAME_LANGUAGE_FOR_UI = {'ru': 'ru', 'de': 'de', 'fr': 'fr', 'es': 'es', 'es-419': 'es-419', 'it': 'it', 'nl': 'nl',
+                        'ja': 'ja'}
 
 
 def load_texts(lang):
@@ -109,6 +112,9 @@ def ui_language_for_locale(loc):
     loc = loc.lower().replace('-', '_')
     if loc.startswith('pt_br'):
         return 'pt-BR'
+    region = loc.split('.')[0].split('@')[0].split('_')
+    if region[0] == 'es' and len(region) > 1 and region[1] not in ('es', ''):
+        return 'es-419'
     lang = loc.split('_')[0].split('.')[0]
     if lang == 'zh':
         region = loc.split('.')[0].split('@')[0].split('_')[1:]
@@ -123,6 +129,8 @@ def ui_language_for_langid(langid):
         return 'pt-BR'
     if langid in LANG_ZH_HANT:
         return 'zh-Hant'
+    if langid & 0x3ff == 0x0a and langid not in LANG_ES_ES:
+        return 'es-419'
     return PRIMARY_LANGS.get(langid & 0x3ff, 'en')
 
 

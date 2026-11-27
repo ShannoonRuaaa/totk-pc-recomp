@@ -333,7 +333,7 @@ typedef struct { const char *code; UiTextId name; } UiGameLang;
 int ui_text_game_langs(int game_version, UiGameLang *out, int max);
 
 // Menu text: ui_text_in(menu language, id). The menu language is TOTK_MENU_LANG ("en", "ru", "pt-BR", "zh-Hans",
-// "zh-Hant", "de", "fr", "es", "it", "nl", "ja", "ko", "vi"); unset, the system UI language when the catalog has menu
+// "zh-Hant", "de", "fr", "es", "es-419", "it", "nl", "ja", "ko", "vi"); unset, the system UI language when the catalog has menu
 // text for it, else English. Follows a live change of the setting.
 const char *menu_text(UiTextId id);
 // The catalog language menu_text reads now ("en", "zh-Hant", ...): the font atlas puts that language's CJK font first

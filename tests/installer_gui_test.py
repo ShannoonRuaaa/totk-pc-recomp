@@ -353,7 +353,7 @@ class CatalogTest(unittest.TestCase):
         for langid, lang in ((0x0419, 'ru'), (0x0819, 'ru'), (0x0416, 'pt-BR'), (0x0816, 'en'),
                              (0x0804, 'zh-Hans'), (0x1004, 'zh-Hans'),
                              (0x0404, 'zh-Hant'), (0x0c04, 'zh-Hant'), (0x1404, 'zh-Hant'), (0x0409, 'en'),
-                             (0x0407, 'de'), (0x0c07, 'de'), (0x040c, 'fr'), (0x0c0c, 'fr'), (0x0c0a, 'es'),
+                             (0x0407, 'de'), (0x0c07, 'de'), (0x040c, 'fr'), (0x0c0c, 'fr-CA'), (0x080c, 'fr'), (0x0c0a, 'es'),
                              (0x080a, 'es-419'), (0x2c0a, 'es-419'), (0x040a, 'es'), (0x0410, 'it'),
                              (0x0413, 'nl'), (0x0813, 'nl'), (0x0411, 'ja'),
                              (0x0412, 'ko'), (0x041d, 'en')):
@@ -365,6 +365,7 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual(default_game_language('ru'), 'ru')
         self.assertEqual(default_game_language('ja'), 'ja')
         self.assertEqual(default_game_language('es-419'), 'es-419')
+        self.assertEqual(default_game_language('fr-CA'), 'fr-CA')
         for ui in ('ko', 'pt-BR'):
             self.assertEqual(default_game_language(ui), 'en-US')
 
@@ -372,7 +373,7 @@ class CatalogTest(unittest.TestCase):
         for loc, lang in (('ru_RU.UTF-8', 'ru'), ('pt_BR.UTF-8', 'pt-BR'), ('pt_PT.UTF-8', 'en'),
                           ('zh_CN.UTF-8', 'zh-Hans'), ('zh_TW.UTF-8', 'zh-Hant'), ('zh_HK', 'zh-Hant'),
                           ('zh_MO.UTF-8', 'zh-Hant'), ('zh_SG.UTF-8', 'zh-Hans'), ('zh_Hant_TW', 'zh-Hant'),
-                          ('de_AT.UTF-8', 'de'), ('fr_CA', 'fr'), ('ja_JP.UTF-8', 'ja'), ('ko_KR.UTF-8', 'ko'),
+                          ('de_AT.UTF-8', 'de'), ('fr_CA', 'fr-CA'), ('fr_BE.UTF-8', 'fr'), ('ja_JP.UTF-8', 'ja'), ('ko_KR.UTF-8', 'ko'),
                           ('es_ES.UTF-8', 'es'), ('es_MX.UTF-8', 'es-419'), ('es_AR', 'es-419'), ('es', 'es'),
                           ('nl', 'nl'), ('C.UTF-8', 'en'), ('', 'en'), ('sv_SE.UTF-8', 'en')):
             self.assertEqual(ui_language_for_locale(loc), lang, loc)

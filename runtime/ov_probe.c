@@ -1017,8 +1017,8 @@ static void probe_fonts(void) {
 // overlay formats, the software keyboard keeps its game-language rows, and menu_text follows TOTK_MENU_LANG.
 static void probe_menu_text(void) {
     static const char *const langs[] = {"en", "ja", "fr", "de", "it", "es", "nl", "pt", "ru", "zh-Hans", "zh-Hant", "ko",
-                                        "pt-BR", "vi"};
-    static const char *const menu_langs[] = {"de", "fr", "es", "es-419", "it", "nl", "ja", "ko", "vi"};
+                                        "pt-BR", "vi", "fr-CA"};
+    static const char *const menu_langs[] = {"de", "fr", "fr-CA", "es", "es-419", "it", "nl", "ja", "ko", "vi"};
     for (int id = UI_MENU_FIRST; id <= UI_MENU_LAST_ID; id++) {
         CHECK(ui_text_defined("en", (UiTextId)id) && ui_text_defined("ru", (UiTextId)id) &&
               ui_text_defined("pt-BR", (UiTextId)id) && ui_text_defined("vi", (UiTextId)id),
@@ -1098,6 +1098,18 @@ static void probe_menu_text(void) {
     CHECK(menu_text(UI_MENU_TITLE) == ui_text_in("ja", UI_MENU_TITLE), "menu_text ignores MENU_LANG=ja");
     cfg_set("TOTK_MENU_LANG", "de-DE");
     CHECK(menu_text(UI_MENU_TITLE) == ui_text_in("de", UI_MENU_TITLE), "menu_text ignores MENU_LANG=de-DE");
+    // Canadian French uses its own typography and the French row for unchanged strings.
+    cfg_set("TOTK_MENU_LANG", "fr-CA");
+    CHECK(menu_text(UI_MENU_FULLSCREEN_DESC) == ui_text_in("fr-CA", UI_MENU_FULLSCREEN_DESC) &&
+              strcmp(ui_text_in("fr-CA", UI_MENU_FULLSCREEN_DESC), ui_text_in("fr", UI_MENU_FULLSCREEN_DESC)),
+          "fr-CA does not get its own text");
+    CHECK(menu_text(UI_MENU_TITLE) == ui_text_in("fr", UI_MENU_TITLE), "fr-CA does not fall back to the fr row");
+    CHECK(!strstr(ui_text_in("fr-CA", UI_MENU_FULLSCREEN_DESC), " ;"), "fr-CA keeps a space before a semicolon");
+    CHECK(ui_text_in("fr-CA", UI_SWKBD_CANCEL) == ui_text_in("fr", UI_SWKBD_CANCEL) &&
+              strcmp(ui_text_in("fr-CA", UI_SWKBD_CANCEL), ui_text_in("en", UI_SWKBD_CANCEL)),
+          "fr-CA keyboard does not use the French row");
+    cfg_set("TOTK_MENU_LANG", "fr-BE");
+    CHECK(menu_text(UI_MENU_TITLE) == ui_text_in("fr", UI_MENU_TITLE), "fr-BE does not get the fr menu");
     // Spanish: Spain reads es, every other region the Latin American row.
     cfg_set("TOTK_MENU_LANG", "es-MX");
     CHECK(menu_text(UI_MENU_CONTINUE) == ui_text_in("es-419", UI_MENU_CONTINUE), "es-MX does not get the es-419 menu");

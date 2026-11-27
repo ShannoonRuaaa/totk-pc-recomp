@@ -47,7 +47,7 @@ Report problems as issues, following [CONTRIBUTING.md](CONTRIBUTING.md).
 The game keeps the text and voices of every language it shipped with. The port's own setup and in-game menu (F1) come
 in these; both follow the Windows display language, and the menu has its own choice on its Menu tab. Taiwan, Hong Kong
 and Macau get the Traditional Chinese setup and menu, other Chinese Windows the Simplified Chinese ones. Spanish outside
-Spain gets the Latin American Spanish setup and menu.
+Spain gets the Latin American Spanish setup and menu. Canadian French Windows gets the Canadian French setup and menu.
 
 | Language | Setup | In-game menu |
 |---|:---:|:---:|

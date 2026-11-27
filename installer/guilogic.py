@@ -113,15 +113,21 @@ def ui_language_for_locale(loc):
     pt_BR, Traditional Chinese for zh_TW, zh_HK, zh_MO and zh_Hant, Simplified Chinese for other Chinese, else
     English."""
     loc = loc.lower().replace('-', '_')
-    if loc.startswith('pt_br'):
-        return 'pt-BR'
-    if loc.startswith('fr_ca'):
-        return 'fr-CA'
-    region = loc.split('.')[0].split('@')[0].split('_')
-    if region[0] == 'es' and len(region) > 1 and region[1] not in ('es', ''):
-        return 'es-419'
-    lang = loc.split('_')[0].split('.')[0]
     parts = loc.split('.')[0].split('@')[0].split('_')
+    if parts[0] in ('pt', 'es', 'fr'):
+        region = ''
+        for part in parts[1:]:
+            if len(part) == 1:   # extensions/private use do not select the region
+                break
+            if (len(part) == 2 and part.isalpha()) or (len(part) == 3 and part.isdigit()):
+                region = part
+                break
+        if parts[0] == 'pt':
+            return 'pt-BR' if region == 'br' else 'en'
+        if parts[0] == 'fr':
+            return 'fr-CA' if region == 'ca' else 'fr'
+        return 'es-419' if region and region != 'es' else 'es'
+    lang = loc.split('_')[0].split('.')[0]
     if parts[0] == 'zh':
         script, region = '', ''
         for part in parts[1:]:

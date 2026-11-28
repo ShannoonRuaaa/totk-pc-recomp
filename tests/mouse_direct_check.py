@@ -1000,6 +1000,7 @@ int main(int argc,char **argv) {
     puts("input recording: held button and both sticks saved once at shutdown; late polls stay disabled");
     // A backend reports a new capture even if the foreground/capture loss fell between polls.
     state=2; capture_test=1; script_state=1; script_n=0; binds_seen=cfg_version();
+    binds_ready=1;   // the fixture's binding stand-ins are already configured
     live_foreground=1; live_mouse=1; live_click=0;
     uint64_t merged=0; int32_t axes[4];
     poll_merged(&merged,&axes[0],&axes[1],&axes[2],&axes[3]);

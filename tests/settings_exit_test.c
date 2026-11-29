@@ -74,13 +74,14 @@ void opt_save_soon(void);
 #include "settings_rows_body.h"
 
 static volatile int32_t g_restart;
-static int flushes, pipelines, playtimes, profiles, restarts, cleared_reexec;
+static int flushes, pipelines, playtimes, profiles, recordings, restarts, cleared_reexec;
 static int expect_pending, expect_writes, expect_failure;
 void fs_failed_summary(void) {}
 void fs_save_flush(void) { flushes++; }
 void vk_pipeline_save(void) { pipelines++; }
 void playtime_save(void) { playtimes++; }
 void prof_write(void) { profiles++; }
+void input_record_save(void) { recordings++; }
 int plat_setenv(const char *name, const char *value) {
     check(!strcmp(name, "TOTK_REEXEC") && !value, "restart clears reexec setting");
     cleared_reexec++;
@@ -100,7 +101,8 @@ int plat_restart(void) {
     return 1;
 }
 _Noreturn void plat_exit(int code) {
-    check(flushes == 1 && pipelines == 1 && playtimes == 1 && profiles == 1, "other shutdown saves retained");
+    check(flushes == 1 && pipelines == 1 && playtimes == 1 && profiles == 1 && recordings == 1,
+          "other shutdown saves retained, including input recording");
     check(restarts == !!g_restart && cleared_reexec == !!g_restart, "restart branch retained");
     check(writes == expect_writes, "only dirty configuration writes at shutdown");
     check(cfg_last_save_ok() == !expect_failure, "configuration write status retained");

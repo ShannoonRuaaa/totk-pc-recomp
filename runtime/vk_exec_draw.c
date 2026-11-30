@@ -1590,6 +1590,26 @@ static uint32_t attached_as(const VkExec *ex, const SubRange *r) {
     return m;
 }
 
+// The slot generation moved since gen was read by more than this thread's own bumps (read then as own): another thread
+// changed a texture in between. Texture lock held, so slots_gen holds still while it is read.
+static int others_bumped(uint32_t gen, uint32_t own) {
+    return vk_texture_slots_gen() - gen != vk_texture_own_slot_bumps() - own;
+}
+
+// TOTK_TEX_MEMO=check: a memo hit that differs from a fresh lookup. raced: the texture or sampler generation moved after
+// the scan read it (before it took the texture lock), so another thread changed a texture in between and the lookup is
+// newer than the scan; counted and logged. Otherwise the memo kept something stale: fatal.
+static void memo_check_fail(const char *what, uint64_t h, uint32_t type, uint32_t gen, int raced) {
+    static volatile int32_t n_raced;
+    if (!raced)
+        rt_fatal("vk_exec: %s memo of handle %#llx type %#x differs from a lookup (generation %u unchanged)", what,
+                 (unsigned long long)h, type, gen);
+    int32_t n = plat_inc32(&n_raced);
+    if (n <= 8 || !(n & (n - 1)))
+        rt_log("vk_exec: %s memo of handle %#llx differs from a lookup made after another thread changed a texture "
+               "(%d such)", what, (unsigned long long)h, (int)n);
+}
+
 // TOTK_TEX_MEMO (tex_info, feedback_scan): 0 off, 1 on, 2 (=check) computes every hit again and stops on a difference.
 static int td_mode(void) {
     static int on = -1;
@@ -1633,7 +1653,7 @@ static uint32_t feedback_scan(VkExec *ex, const GfxShader *fs) {
     uint32_t kept = ex->fb_sampled;
     const GfxShaderRes *res;
     int n = gfx_shader_resources(fs, GFX_RES_TEX, &res);
-    uint32_t m = 0, gen = vk_texture_slots_gen();   // before any lookup
+    uint32_t m = 0, gen = vk_texture_slots_gen(), own = vk_texture_own_slot_bumps();   // before any lookup
     int memo = td_mode(), locked = 0;
     for (int r = 0; r < n; r++)
         for (int k = 0; k < (res[r].count ? res[r].count : 1); k++) {
@@ -1645,8 +1665,9 @@ static uint32_t feedback_scan(VkExec *ex, const GfxShader *fs) {
                 if (memo == 2) {
                     if (!locked) vk_texture_lock(), locked = 1;
                     SubRange c = sampled_sub(h);
-                    if (memcmp(&c, &f->r, sizeof c))
-                        rt_fatal("vk_exec: feedback memo of handle %#llx differs from a lookup", (unsigned long long)h);
+                    // A texture another thread made or dropped after gen was read (before the lock) is newer than
+                    // the scan, not a memo fault: only a difference under an unchanged generation stops.
+                    if (memcmp(&c, &f->r, sizeof c)) memo_check_fail("feedback", h, 0, gen, others_bumped(gen, own));
                 }
                 m |= attached_as(ex, &f->r);
                 continue;
@@ -1737,6 +1758,7 @@ static void tex_info_lookup(VkExec *ex, const GfxShaderRes *r, uint64_t h, int s
     VkImage image;
     if (!h || storage || !td_on || slot_moves(ex, h)) return tex_lock(locked), tex_info_full(ex, r, h, storage, separate, out, &image);
     uint32_t gen = vk_texture_slots_gen(), ep = vk_texture_epoch(), sg = vk_sampler_gen();   // before any lookup
+    uint32_t own = vk_texture_own_slot_bumps();
     typeof(D->TD[0]) *m = &D->TD[(h * 0x9E3779B97F4A7C15ull ^ (uint64_t)r->type << 7 ^ (uint64_t)separate) >> 51];
     if (m->valid && m->h == h && m->type == r->type && m->separate == separate && m->sgen == sg &&
         slot_still(&m->gen, m->tok, h, gen)) {
@@ -1755,8 +1777,7 @@ static void tex_info_lookup(VkExec *ex, const GfxShaderRes *r, uint64_t h, int s
             tex_lock(locked);
             tex_info_full(ex, r, h, storage, separate, &full, &image);
             if (full.sampler != out->sampler || full.imageView != out->imageView || full.imageLayout != out->imageLayout)
-                rt_fatal("vk_exec: texture descriptor memo of handle %#llx type %#x differs from a lookup",
-                         (unsigned long long)h, r->type);
+                memo_check_fail("texture descriptor", h, r->type, gen, others_bumped(gen, own) || vk_sampler_gen() != sg);
         }
         return;
     }

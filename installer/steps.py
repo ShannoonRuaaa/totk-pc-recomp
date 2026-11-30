@@ -38,7 +38,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-from . import ini, screens
+from . import game_launch, ini, screens
 from .layout import EXE, SUPPORTED, version_tag
 from .runner import InstallError, Step
 
@@ -456,6 +456,10 @@ class Check(Step):
         if not any(tuple(d['api'][:2]) >= (1, 3) for d in devices):
             raise InstallError('check.vulkan_too_old',
                                devices=', '.join(f'{d["name"]} ({d["api"][0]}.{d["api"][1]})' for d in devices))
+        if not any(tuple(d['api'][:2]) >= (1, 3) and d.get('extension_query_ok') is True and
+                   not d.get('missing_extensions') and d.get('feature_query_ok') is True and
+                   not d.get('missing_features') for d in devices):
+            raise InstallError('check.gpu_extensions')
         kernel = linux_kernel()
         if kernel and kernel < (6, 7):
             # Without userfaultfd's asynchronous write protection nothing tracks the CPU's writes: the game copies whole
@@ -1350,6 +1354,7 @@ class Cleanup(Step):
         rep.progress('cleanup', 'ini', force=True)
         try:
             ini.write(dest, ctx.lang, ctx.layout.ini_example)
+            game_launch.install(dest, ctx.layout)
         except OSError as e:
             raise InstallError('cleanup.ini_failed', detail=str(e)) from None
         ctx.state['lang'] = ctx.lang

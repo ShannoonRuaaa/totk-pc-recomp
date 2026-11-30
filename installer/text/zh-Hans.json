@@ -209,5 +209,8 @@
  "lang.ru": "俄语",
  "lang.ko": "韩语",
  "lang.zh-Hans": "中文（简体）",
- "lang.zh-Hant": "中文（繁体）"
+ "lang.zh-Hant": "中文（繁体）",
+ "ui.graphics_drivers": "更新显卡驱动",
+ "check.gpu_extensions": "显卡驱动未报告此版本需要的功能。请更新显卡驱动后重试安装。",
+ "ui.launch_failed": "无法启动游戏：{detail}"
 }

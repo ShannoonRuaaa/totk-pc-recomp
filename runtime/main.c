@@ -507,6 +507,19 @@ static void check_memory(void) {
     uint64_t heap = 0, v = 0;
     int before = failures;
     CHECK(mem_set_heap_size(0x400000, &heap) == 0 && heap == g->heap.base, "SetHeapSize 4 MiB");
+#ifdef _WIN32
+    const char *lazy = cfg_get("TOTK_HEAP_LAZY");
+    if (!lazy || atoi(lazy)) {   // memory.c, heap_fault: reserved until first use; reads and mem_thaw commit
+        uint64_t end;
+        CHECK(plat_mem_state(heap + 0x200000, heap + 0x200001, &end) == PLAT_MEM_RESERVED,
+              "lazy heap: a page was committed before its first use");
+        CHECK(LD64(heap + 0x210008) == 0 && plat_mem_state(heap + 0x210000, heap + 0x210001, &end) == PLAT_PROT_RW,
+              "lazy heap: a read did not commit a zero page");
+        mem_thaw(heap + 0x380000, 0x2000);
+        CHECK(plat_mem_state(heap + 0x380000, heap + 0x382000, &end) == PLAT_PROT_RW && end >= heap + 0x382000,
+              "lazy heap: mem_thaw (a file read, save or import) did not commit its pages");
+    }
+#endif
     memset((void *)(uintptr_t)heap, 0xAB, 0x400000);
     mem_query(heap + 0x1000, &q);
     CHECK(q.base == heap && q.size == 0x400000 && q.state == 5 && q.perm == 3, "QueryMemory on the heap");
@@ -649,6 +662,12 @@ static void portable_paths(RtConfig *c) {
 
 int main(int argc, char **argv) {
     mem_init();   // first: claim the guest address space before anything else can land there; reads totk.ini
+    int resident_budget = plat_resident_budget();
+    if (resident_budget < 0) {
+        fputs("memory: could not restore the launch resident-memory budget\n", stderr);
+        return 2;
+    }
+    if (resident_budget) fprintf(stderr, "memory: resident budget restored at startup: %d MiB\n", resident_budget);
     // The build that wrote the log, at its top: an attached log from another install or version shows at a glance.
     rt_log("version: TotK Recomp %s, game %d.%d.%d", rt_port_version, rt_game_version / 100, rt_game_version / 10 % 10,
            rt_game_version % 10);

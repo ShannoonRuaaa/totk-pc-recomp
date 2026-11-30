@@ -1082,6 +1082,7 @@ static void evaluate(VkExec *ex, const VkExecTarget *dst) {
     ex->recorded += 4;
     vk_exec_draw_new_cb(ex);   // NGX bound pipelines and descriptor sets of its own: the next draw binds everything again
     D.jdepth = z->image;
+    vk_texture_pin(z->img);   // kept by handle across submissions: never moved (vk_texture.c compaction)
     next_jitter(w, ow);
     if (++D.evals == 1 || D.evals == 300 || D.evals % 3600 == 0)   // 300: one early line with the frames counted
         rt_log("dlaa: %llu frames anti-aliased (scene %ux%u, output %ux%u; %llu frames without the DLAA point, %llu with camera "
@@ -1140,7 +1141,7 @@ int vk_dlaa_plan(const VkExec *ex, VkExecJob *j) {
         // smaller pass of the same shape (640x360, seen while loading) does not replace the scene's in the same frame.
         if (c->image && c->format == VK_FORMAT_R8G8B8A8_UNORM && c->width == z->width && c->height == z->height &&
             c->samples <= 1 && !c->is3d && (!D.ids_ok || c->width >= D.ids.width))
-            D.ids = *c, D.ids_ok = 1;
+            D.ids = *c, D.ids_ok = 1, vk_texture_pin(c->img);   // kept by handle: never moved
         return 0;
     }
     // A pass into one scene colour target of the G-buffer's size or larger without depth while nothing is armed ends
@@ -1157,7 +1158,7 @@ int vk_dlaa_plan(const VkExec *ex, VkExecJob *j) {
     // half-size pass without depth ended the scene at some camera angles.
     if (D.gbuf && !D.armed && !D.ended && !z->image && ex->pass_ncolor == 1 && c->image && scene_color(c->format) &&
         c->width >= D.gbuf_w && !c->level)
-        D.nodepth = c->image;
+        D.nodepth = c->image, vk_texture_pin(c->img);   // kept by handle: never moved
     if (D.nodepth && !D.armed && !D.ended && bloom_start(ex, D.gbuf_w)) {
         D.end_fence = ex->fence, D.end_pos = ex->pos;
         __atomic_store_n(&D.ended, 1, __ATOMIC_RELEASE);
@@ -1176,6 +1177,7 @@ int vk_dlaa_plan(const VkExec *ex, VkExecJob *j) {
         c->samples <= 1 && !c->is3d && scene_large(c)) {
         int first = !D.armed;
         D.color = *c, D.depth = *z, D.armed = 1, D.nodepth = VK_NULL_HANDLE;
+        vk_texture_pin(c->img), vk_texture_pin(z->img);   // kept by handle across submissions: never moved
         if (!first) return 0;
         *j = (VkExecJob){.kind = VK_JOB_DLSS_MASK, .scene = *c};   // the lit scene, before the transparents (reactive mask)
         return 1;

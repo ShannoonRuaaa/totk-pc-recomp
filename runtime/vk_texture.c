@@ -68,6 +68,9 @@ typedef struct Tex {
     uint64_t use_seq;             // order of the last creation or take-back among all entries
     uint64_t rel_seq;             // while released: use_seq of the newest entry placed before this release; an entry
                                   // with a later use_seq on overlapping storage replaced this one's bytes
+    VkImageCreateInfo ci;         // what pub.image was made from (pNext NULL): compaction makes its copy from it
+    uint8_t pooled;               // alloc is in the texture pool (vk_memory.c vk_texture_image)
+    uint8_t no_move;              // its image handle is used outside the texture lock and sub_lock (vk_texture_pin)
 } Tex;
 
 // A slot keeps what vk_texture_by_id resolved for it, so a draw binding skips the key lookup and the address chain: the
@@ -105,7 +108,8 @@ static uint64_t ru_n, ru_bytes, ru_ns, ru_wt_n, ru_wt_bytes, ru_wt_ns;
 // live image that the GPU wrote gets that image's content (alias_copy). Counts since the last log line.
 static int tex_alias = -1;
 static uint64_t n_alias_copied, n_alias_upload, n_alias_uninit;
-static uint32_t submit_epoch = 1;   // bumped per queue submit: draw bindings check a texture's storage once per submit
+static uint32_t submit_epoch = 1;
+static volatile int64_t n_created;   // entries made (create_tex): compaction waits out a burst of them   // bumped per queue submit: draw bindings check a texture's storage once per submit
 // Mirrored textures the GPU wrote into, sorted by address (vk_texture_cpu_stale, vk_texture_write_back). Changed under
 // tex_lock and owned_lock; read under either.
 static PlatMutex owned_lock = PLAT_MUTEX_INIT;
@@ -136,9 +140,10 @@ static uint32_t reg_serial;
 
 static uint32_t agen_idx(uint64_t addr) { return (uint32_t)(addr * 0x9E3779B97F4A7C15ull >> 52); }
 
+static _Thread_local uint32_t own_slot_bumps;   // slots_gen bumps made by this thread (TOTK_TEX_MEMO=check)
 static void tex_gen_bump(uint64_t addr) {
     if (!++tex_gen) tex_gen = 1;
-    slots_gen++;
+    slots_gen++, own_slot_bumps++;
     uint32_t *g = &agen[agen_idx(addr)];
     __atomic_store_n(g, *g + 1, __ATOMIC_RELEASE);
 }
@@ -463,6 +468,9 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
     if (fb_usage) ci.usage = usage |= VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;
     Tex *e = calloc(1, sizeof *e);
     if (!e) rt_fatal("vk: out of memory for a texture");
+    e->ci = ci;
+    e->ci.pNext = NULL;
+    __atomic_add_fetch(&n_created, 1, __ATOMIC_RELAXED);
     e->key = *k;
     e->t = *t;
     e->f = f;
@@ -496,6 +504,14 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
             free(e);
             return NULL;
         }
+        e->pooled = (uint8_t)vk_texture_image_pooled();
+    }
+    if (e->alloc && vk_vma_dump_on()) {   // TOTK_VMA_DUMP: what each texture-pool allocation is, for the block map
+        char name[96];
+        snprintf(name, sizeof name, "%s%s%s %ux%ux%u f%#x l%u L%u t%llu", nvn_gpu_only(k->addr) ? "gpu" : "cpu",
+                 tex_mirrored(t) ? " mirrored" : "", ds ? " depth" : "", w, h, depth, d->format, levels, layers,
+                 (unsigned long long)plat_now_ms());
+        vmaSetAllocationName(c->vma, e->alloc, name);
     }
     VkTexImage *p = &e->pub;
     p->image = img;
@@ -1622,7 +1638,7 @@ void vk_texture_register(int id, const tex_t *t, const view_t *v) {
     s->t = *t;
     s->used = 1;
     s->ce = NULL;
-    slots_gen++;
+    slots_gen++, own_slot_bumps++;
     if (!++reg_serial) reg_serial = 1;
     __atomic_store_n(&sinfo[id], (uint64_t)reg_serial << 16 | agen_idx((uintptr_t)t->mem), __ATOMIC_RELEASE);
     s->has_view = v != NULL;
@@ -1682,6 +1698,7 @@ static Tex *slot_resolve(TexSlot *s, view_t *view, int *has_view, uint32_t pos) 
 void vk_texture_lock(void) { lock(); }
 void vk_texture_unlock(void) { unlock(); }
 uint32_t vk_texture_slots_gen(void) { return slots_gen; }
+uint32_t vk_texture_own_slot_bumps(void) { return own_slot_bumps; }
 
 uint64_t vk_texture_slot_token(int id) {
     const uint64_t *si = __atomic_load_n(&sinfo, __ATOMIC_ACQUIRE);
@@ -2614,5 +2631,354 @@ void vk_texture_shutdown(void) {
     tslots = NULL, sslots = NULL, ntslots = nsslots = 0, nreleased = 0, rel_bytes_total = 0;
     rel_head = rel_tail = NULL;
     if (sinfo) memset(sinfo, 0, sizeof *sinfo << 20), memset(sepoch, 0, sizeof *sepoch << 20);   // no slot is registered: tokens 0
+    unlock();
+}
+
+// ---------------------------------------------------------------- compaction
+// TOTK_TEX_COMPACT=1: textures in the texture pool's emptiest blocks are moved into the free space of its fullest ones,
+// so the emptied blocks go back to the driver. A scene's textures go while a few survivors keep nearly every block
+// (sky island: 23 of 40 blocks under half full held 88 MiB in 368 MiB, 83% of it uploaded game textures, the rest
+// small render targets and depth). A move is an exact copy: a new image made from the entry's own create info, only in
+// a block that is kept (vk_tex_pool_image: existing blocks only, the fullest first), vkCmdCopyImage of every level,
+// layer and aspect in the upload batch, then the entry takes the new image in place. Its key, address chain, released
+// and GPU-write state stay; the old image and its memory go through vk_defer_image once the GPU is past this
+// submission, with the views of it (vk_exec_image_gone).
+//
+// It runs in vk_sync_submit under sub_lock before the submission resolves anything (vk_texture_compact_step): no
+// recording holds a texture image then, and every chunk worker is idle. The upload batch is submitted after every
+// submission queued before it (vk_queue_lock waits for the recorder) and before this one, so the copy sees all earlier
+// writes, and everything recorded from here on names the new image. tex_gen_bump makes the slot caches and the
+// replay's descriptor memos look the entry up again; the target history follows the new handle (vk_exec_tfr_moved).
+// Never moved: images whose handle is used outside the texture lock and sub_lock (the present: vk_texture_get_pinned),
+// screen-sized render targets (the present, DLAA, contact shadows and HDR follow those by handle), images bound into
+// pool memory or with memory of their own, shadow-scaled ones. Steps wait while textures are being made (a load burst)
+// and while a memory release is pending; each moves at most CP_STEP_MOVES images, CP_STEP_BYTES or CP_STEP_NS.
+// TOTK_TEX_COMPACT_VERIFY=1 (debug): each moved image of a directly mapped colour format is read back old and new and
+// compared byte for byte; the step then waits for the GPU.
+#define CP_VICTIM_FILL 40           // percent: a block at most this full is emptied
+#define CP_MAX_BLOCKS 256
+#define CP_MAX_VICTIMS 64
+#define CP_MAX_CAND 1024
+#define CP_STEP_MOVES 8
+#define CP_STEP_BYTES (2u << 20)
+#define CP_STEP_NS 1000000u
+#define CP_BURST 24                 // textures made since the last submission that make it a load burst
+#define CP_QUIET 8                  // submissions in a row without a burst before a step
+#define CP_CENSUS_SUBMITS 60        // a fresh census at most this often while there is work
+#define CP_IDLE_SUBMITS 600         // and this often when there was none
+#define CP_VERIFY_MAX (4u << 20)
+
+typedef struct { TexKey key; Tex *e; } CpCand;
+static struct {
+    int on, verify;                 // TOTK_TEX_COMPACT, TOTK_TEX_COMPACT_VERIFY; -1 until read
+    uint64_t subs, next_census;
+    int64_t created_seen;
+    int quiet;
+    VkDeviceMemory victim[CP_MAX_VICTIMS];
+    int nvictim;
+    CpCand cand[CP_MAX_CAND];
+    int ncand, icand;
+    // since the last log line (vk_texture_compact_log)
+    int64_t moved, moved_bytes, no_room, landed_in_victim, stale, verified, verify_bad, verify_skipped, censuses, steps;
+    uint64_t max_step_ns;
+    int64_t total_moved, total_bytes;
+} CP = {.on = -1, .verify = -1};
+
+const VkTexImage *vk_texture_get_pinned(const tex_t *t) {
+    lock();
+    const VkTexImage *img = vk_texture_get(t);
+    if (img) ((Tex *)img)->no_move = 1;   // &pub is the entry (vk_texture_get)
+    unlock();
+    return img;
+}
+
+// No lock: the callers record under sub_lock, as compaction runs, and some hold locks taken after the texture lock.
+void vk_texture_pin(const VkTexImage *img) {
+    if (img) __atomic_store_n(&((Tex *)img)->no_move, 1, __ATOMIC_RELAXED);
+}
+
+static int cp_movable(const Tex *e) {
+    if (e->no_move || e->pub.gone || !e->alloc || !e->pooled || e->bound_to || e->pub.scale != 1) return 0;
+    // The game's own render targets the size of a scene stay where they are: the present, DLAA, contact shadows and HDR
+    // pin the ones they follow by handle (vk_texture_pin), and this keeps any other full-screen target out of it too.
+    // Uploaded textures (mirrored from game memory) carry attachment usage as well; they move at any size.
+    if (!e->pub.mirrored && (e->pub.usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)) &&
+        (e->ci.extent.width >= 640 || e->ci.extent.height >= 360))
+        return 0;
+    return 1;
+}
+
+static int cp_victim(VkDeviceMemory m) {
+    for (int i = 0; i < CP.nvictim; i++)
+        if (CP.victim[i] == m) return i + 1;
+    return 0;
+}
+
+// Picks the blocks to empty and the entries to move out of them, emptiest block first (texture lock held).
+static void cp_census(VkCtx *c) {
+    VkDeviceSize block, block_bytes, alloc_bytes;
+    CP.ncand = CP.icand = CP.nvictim = 0;
+    CP.censuses++;
+    CP.next_census = CP.subs + CP_IDLE_SUBMITS;
+    if (!vk_tex_pool_stats(&block, &block_bytes, &alloc_bytes) || !block) return;
+    VkDeviceSize spare = block_bytes - alloc_bytes;
+    if (spare < 3 * block || spare * 100 < block_bytes * 15) return;   // too little to win back
+    static VkDeviceMemory mem[CP_MAX_BLOCKS];
+    static uint64_t live[CP_MAX_BLOCKS];
+    static uint8_t stuck[CP_MAX_BLOCKS];   // holds something that cannot move: the block can never empty
+    int nb = 0;
+    VkDeviceMemory anchor = vk_headroom_pool_anchor();
+    for (uint32_t i = 0; i < by_key.cap; i++) {
+        Tex *e = by_key.vals[i];
+        if (!e || !e->alloc || !e->pooled) continue;
+        VmaAllocationInfo ai;
+        vmaGetAllocationInfo(c->vma, e->alloc, &ai);
+        int b = 0;
+        while (b < nb && mem[b] != ai.deviceMemory) b++;
+        if (b == nb) {
+            if (nb == CP_MAX_BLOCKS) continue;
+            mem[nb] = ai.deviceMemory, live[nb] = 0, stuck[nb++] = ai.deviceMemory == anchor;
+        }
+        live[b] += ai.size;
+        if (!cp_movable(e)) stuck[b] = 1;
+    }
+    for (int i = 1; i < nb; i++)   // emptiest first
+        for (int j = i; j > 0 && live[j] < live[j - 1]; j--) {
+            VkDeviceMemory tm = mem[j];
+            mem[j] = mem[j - 1], mem[j - 1] = tm;
+            uint64_t tl = live[j];
+            live[j] = live[j - 1], live[j - 1] = tl;
+            uint8_t ts = stuck[j];
+            stuck[j] = stuck[j - 1], stuck[j - 1] = ts;
+        }
+    // Victims while their textures fit in 70% of the free space of the blocks kept (not every gap is usable).
+    uint64_t free_all = 0;
+    for (int b = 0; b < nb; b++) free_all += block > live[b] ? block - live[b] : 0;
+    uint64_t moving = 0, freed = 0;
+    for (int b = 0; b < nb && CP.nvictim < CP_MAX_VICTIMS; b++) {
+        if (live[b] * 100 > (uint64_t)block * CP_VICTIM_FILL) break;
+        if (stuck[b]) continue;   // kept: its free space still takes moves
+        uint64_t kept_free = free_all - freed - (block - live[b]);
+        if ((moving + live[b]) * 10 > kept_free * 7) break;
+        CP.victim[CP.nvictim++] = mem[b];
+        moving += live[b], freed += block - live[b];
+    }
+    if (!CP.nvictim) return;
+    for (int v = 0; v < CP.nvictim && CP.ncand < CP_MAX_CAND; v++)   // victim by victim, emptiest first
+        for (uint32_t i = 0; i < by_key.cap && CP.ncand < CP_MAX_CAND; i++) {
+            Tex *e = by_key.vals[i];
+            if (!e || !cp_movable(e)) continue;
+            VmaAllocationInfo ai;
+            vmaGetAllocationInfo(c->vma, e->alloc, &ai);
+            if (ai.deviceMemory == CP.victim[v]) CP.cand[CP.ncand++] = (CpCand){e->key, e};
+        }
+    CP.next_census = CP.subs + CP_CENSUS_SUBMITS;
+}
+
+// Every level, layer and aspect of e's image src into dst (both GENERAL).
+static void cp_copy(VkCommandBuffer cb, const Tex *e, VkImage src, VkImage dst) {
+    VkImageAspectFlags asp[2];
+    int na = 0;
+    if (e->pub.aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) {
+        if (e->pub.aspect & VK_IMAGE_ASPECT_DEPTH_BIT) asp[na++] = VK_IMAGE_ASPECT_DEPTH_BIT;
+        if (e->pub.aspect & VK_IMAGE_ASPECT_STENCIL_BIT) asp[na++] = VK_IMAGE_ASPECT_STENCIL_BIT;
+    } else {
+        asp[na++] = e->pub.aspect;
+    }
+    VkImageCopy rg[2 * 16];
+    uint32_t n = 0;
+    for (uint32_t l = 0; l < e->ci.mipLevels && l < 16; l++)
+        for (int a = 0; a < na; a++) {
+            VkExtent3D x = {umax(e->ci.extent.width >> l, 1), umax(e->ci.extent.height >> l, 1),
+                            umax(e->ci.extent.depth >> l, 1)};
+            rg[n++] = (VkImageCopy){.srcSubresource = {asp[a], l, 0, e->ci.arrayLayers},
+                                    .dstSubresource = {asp[a], l, 0, e->ci.arrayLayers}, .extent = x};
+        }
+    vkCmdCopyImage(cb, src, VK_IMAGE_LAYOUT_GENERAL, dst, VK_IMAGE_LAYOUT_GENERAL, n, rg);
+}
+
+// Verify mode: e's image as a tightly packed buffer; 0 when it is not checked (not a directly mapped colour format,
+// multisampled, or too large).
+typedef struct { VkBuffer b[2]; VmaAllocation a[2]; uint8_t *p[2]; uint64_t n, off[16], len[16]; uint32_t nlv, fmt, w, h; } CpVerify;
+static uint64_t cp_verify_regions(const Tex *e, VkBufferImageCopy *rg, uint32_t *nrg, uint64_t *len) {
+    int bw = 0, bh = 0, bpb = img_block(e, &bw, &bh);   // the image's block: RGB stored as RGBA, decoded ASTC
+    *nrg = 0;
+    if (e->pub.aspect != VK_IMAGE_ASPECT_COLOR_BIT || e->ci.samples != VK_SAMPLE_COUNT_1_BIT || bpb <= 0 || bw <= 0 ||
+        bh <= 0)
+        return 0;
+    uint64_t off = 0;
+    for (uint32_t l = 0; l < e->ci.mipLevels && l < 16; l++) {
+        uint32_t w = umax(e->ci.extent.width >> l, 1), h = umax(e->ci.extent.height >> l, 1);
+        uint32_t d = umax(e->ci.extent.depth >> l, 1);
+        rg[(*nrg)++] = (VkBufferImageCopy){.bufferOffset = off,
+                                           .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, l, 0, e->ci.arrayLayers},
+                                           .imageExtent = {w, h, d}};
+        len[*nrg - 1] = (uint64_t)((w + (uint32_t)bw - 1) / (uint32_t)bw) * ((h + (uint32_t)bh - 1) / (uint32_t)bh) * d *
+                        e->ci.arrayLayers * (uint64_t)bpb;
+        off = (off + len[*nrg - 1] + 15) & ~15ull;   // the padding between levels is never written: not compared
+    }
+    return off <= CP_VERIFY_MAX ? off : 0;
+}
+
+// One move (texture lock held, between submissions): 1 when e now has the new image.
+static int cp_move(VkCtx *c, Tex *e, VkCommandBuffer *cb, uint64_t *bytes, CpVerify *ver, int *nver) {
+    VmaAllocationInfo oi;
+    vmaGetAllocationInfo(c->vma, e->alloc, &oi);
+    VkImage img;
+    VmaAllocation a;
+    if (vk_tex_pool_image(&e->ci, &img, &a) != VK_SUCCESS) {
+        CP.no_room++;
+        return 0;
+    }
+    VmaAllocationInfo ni;
+    vmaGetAllocationInfo(c->vma, a, &ni);
+    if (cp_victim(ni.deviceMemory) || ni.size != oi.size) {   // never named by any command: freed at once
+        vmaDestroyImage(c->vma, img, a);
+        CP.landed_in_victim++;
+        return 0;
+    }
+    if (!*cb) *cb = vk_upload_begin();
+    VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                           .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
+                           .dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT};
+    VkImageMemoryBarrier2 ib = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_NONE,
+                                .dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT, .dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                                .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+                                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                .image = img, .subresourceRange = {e->pub.aspect, 0, VK_REMAINING_MIP_LEVELS, 0,
+                                                                   VK_REMAINING_ARRAY_LAYERS}};
+    VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb,
+                           .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &ib};
+    vkCmdPipelineBarrier2(*cb, &di);
+    cp_copy(*cb, e, e->pub.image, img);
+    if (CP.verify > 0 && *nver < CP_STEP_MOVES) {
+        VkBufferImageCopy rg[16];
+        uint32_t nrg = 0;
+        CpVerify *v = &ver[*nver];
+        uint64_t n = cp_verify_regions(e, rg, &nrg, v->len);
+        v->p[0] = v->p[1] = NULL;
+        if (n) v->p[0] = vk_staging(n, &v->b[0], &v->a[0]);
+        if (v->p[0]) v->p[1] = vk_staging(n, &v->b[1], &v->a[1]);
+        if (v->p[0] && v->p[1]) {
+            barrier(*cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT,
+                    VK_ACCESS_2_TRANSFER_READ_BIT);
+            vkCmdCopyImageToBuffer(*cb, e->pub.image, VK_IMAGE_LAYOUT_GENERAL, v->b[0], nrg, rg);
+            vkCmdCopyImageToBuffer(*cb, img, VK_IMAGE_LAYOUT_GENERAL, v->b[1], nrg, rg);
+            v->n = n, v->fmt = (uint32_t)e->t.d.format, v->w = e->ci.extent.width, v->h = e->ci.extent.height;
+            v->nlv = nrg;
+            for (uint32_t i = 0; i < nrg; i++) v->off[i] = rg[i].bufferOffset;
+            (*nver)++;
+        } else {
+            if (v->p[0]) vmaDestroyBuffer(c->vma, v->b[0], v->a[0]);
+            CP.verify_skipped++;
+        }
+    }
+    if (vk_vma_dump_on() && oi.pName) vmaSetAllocationName(c->vma, a, oi.pName);
+    VkImage old = e->pub.image;
+    VmaAllocation olda = e->alloc;
+    e->pub.image = img;
+    e->alloc = a;
+    vk_exec_image_gone(old);        // views, BC stand-ins and HDR records of the old handle
+    vk_exec_tfr_moved(old, img);
+    vk_defer_image(old, olda);      // once the GPU is past this submission and the upload batch
+    tex_gen_bump(e->key.addr);      // slot caches and descriptor memos look the entry up again
+    *bytes += oi.size;
+    CP.moved++, CP.moved_bytes += (int64_t)oi.size;
+    return 1;
+}
+
+void vk_texture_compact_step(void) {
+    if (CP.on < 0) {
+        const char *s = cfg_get("TOTK_TEX_COMPACT"), *v = cfg_get("TOTK_TEX_COMPACT_VERIFY");
+        CP.on = s && atoi(s) > 0, CP.verify = v && atoi(v) > 0;
+        if (CP.on)
+            rt_log("vk: texture pool compaction on (TOTK_TEX_COMPACT)%s",
+                   CP.verify ? ", every copy read back and compared (TOTK_TEX_COMPACT_VERIFY)" : "");
+    }
+    VkCtx *c = vk_ctx();
+    if (!CP.on || !c || vk_dump_armed || __atomic_load_n(&rt_oom_req, __ATOMIC_ACQUIRE)) return;
+    CP.subs++;
+    int64_t made = __atomic_load_n(&n_created, __ATOMIC_RELAXED), burst = made - CP.created_seen;
+    CP.created_seen = made;
+    if (burst > CP_BURST) {
+        CP.quiet = 0;
+        return;
+    }
+    if (++CP.quiet < CP_QUIET) return;
+    if (CP.icand >= CP.ncand && CP.subs < CP.next_census) return;
+    uint64_t t0 = plat_now_ns();
+    lock();
+    if (CP.icand >= CP.ncand || CP.subs >= CP.next_census) cp_census(c);
+    VkCommandBuffer cb = VK_NULL_HANDLE;
+    uint64_t bytes = 0;
+    int moves = 0, misses = 0, nver = 0;
+    CpVerify ver[CP_STEP_MOVES];
+    memset(ver, 0, sizeof ver);
+    while (CP.icand < CP.ncand && moves < CP_STEP_MOVES && bytes < CP_STEP_BYTES && plat_now_ns() - t0 < CP_STEP_NS) {
+        CpCand *k = &CP.cand[CP.icand++];
+        Tex *e = nvn_hm_get(&by_key, &k->key);
+        VmaAllocationInfo ai;
+        if (e != k->e || !cp_movable(e)) {
+            CP.stale++;
+            continue;
+        }
+        vmaGetAllocationInfo(c->vma, e->alloc, &ai);
+        if (!cp_victim(ai.deviceMemory)) {
+            CP.stale++;
+            continue;
+        }
+        if (cp_move(c, e, &cb, &bytes, ver, &nver)) moves++;
+        else if (++misses >= 2) {   // the kept blocks have no room: wait for a later census
+            CP.icand = CP.ncand;
+            CP.next_census = CP.subs + CP_CENSUS_SUBMITS * 5;
+        }
+    }
+    if (cb) {
+        barrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, ALL_RW);
+        if (nver)   // the verify readbacks are read on the host: a fence wait alone does not make them visible
+            barrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_HOST_BIT,
+                    VK_ACCESS_2_HOST_READ_BIT);
+        vk_upload_end();
+    }
+    if (nver) {   // TOTK_TEX_COMPACT_VERIFY: the batch now, then old and new compared
+        vk_upload_flush(1);
+        for (int i = 0; i < nver; i++) {
+            CpVerify *v = &ver[i];
+            vmaInvalidateAllocation(c->vma, v->a[0], 0, VK_WHOLE_SIZE);
+            vmaInvalidateAllocation(c->vma, v->a[1], 0, VK_WHOLE_SIZE);
+            int differ = 0;
+            for (uint32_t l = 0; l < v->nlv; l++) differ |= memcmp(v->p[0] + v->off[l], v->p[1] + v->off[l], (size_t)v->len[l]) != 0;
+            if (differ) {
+                static volatile int32_t n_bad;
+                log_limited(&n_bad, "compaction: the copy of a %ux%u texture (nvn fmt %#x) differs from the original",
+                            v->w, v->h, v->fmt);
+                CP.verify_bad++;
+            } else {
+                CP.verified++;
+            }
+            vmaDestroyBuffer(c->vma, v->b[0], v->a[0]);
+            vmaDestroyBuffer(c->vma, v->b[1], v->a[1]);
+        }
+    }
+    CP.total_moved += moves, CP.total_bytes += (int64_t)bytes;
+    CP.steps++;
+    unlock();
+    uint64_t ns = plat_now_ns() - t0;
+    if (ns > CP.max_step_ns) CP.max_step_ns = ns;
+}
+
+void vk_texture_compact_log(uint64_t frame) {
+    if (CP.on <= 0) return;
+    lock();
+    rt_log("vk: compaction frame %llu: moved %lld (%.1f MiB) in %lld steps, longest %.2f ms; censuses %lld, victims %d, "
+           "candidates %d left; no room %lld, landed in a block being emptied %lld, stale %lld; verified %lld, differ %lld, "
+           "not checked %lld; in all %lld moved (%.1f MiB)",
+           (unsigned long long)frame, (long long)CP.moved, (double)CP.moved_bytes / 1048576.0, (long long)CP.steps,
+           (double)CP.max_step_ns / 1e6, (long long)CP.censuses, CP.nvictim, CP.ncand - CP.icand, (long long)CP.no_room,
+           (long long)CP.landed_in_victim, (long long)CP.stale, (long long)CP.verified, (long long)CP.verify_bad,
+           (long long)CP.verify_skipped, (long long)CP.total_moved, (double)CP.total_bytes / 1048576.0);
+    CP.moved = CP.moved_bytes = CP.no_room = CP.landed_in_victim = CP.stale = 0;
+    CP.verified = CP.verify_bad = CP.verify_skipped = CP.censuses = CP.steps = 0;
+    CP.max_step_ns = 0;
     unlock();
 }

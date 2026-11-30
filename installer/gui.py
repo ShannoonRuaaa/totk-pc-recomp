@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import webbrowser
 from pathlib import Path
 
 from . import dpi
@@ -35,6 +36,7 @@ except ImportError:
     ImageGrab = None
 
 from . import ini
+from . import driver_help
 from . import layout as layouts
 from . import recent
 from .guilogic import (DONE, FAILED, PENDING, RUNNING, SKIPPED, UI_LANGUAGE_LABELS, UI_LANGUAGES, Catalog, Form, Model,
@@ -327,8 +329,8 @@ class App:
         self.open_button.pack(side='right', padx=(0, dpi.px(8)))
         self.back_button = self.button(bar, 'ui.back', lambda: self.show('form'))
         self.back_button.pack(side='left')
-        if self.rebuild:   # a failed or cancelled rebuild: the game starts with the code it has
-            self.button(bar, 'ui.start_game', self.start_game).pack(side='right', padx=(0, dpi.px(8)))
+        self.play_button = self.button(bar, 'ui.start_game', self.start_game)
+        self.play_button.pack(side='right', padx=(0, dpi.px(8)))
         self.finish_title = ttk.Label(f, style='Title.TLabel', wraplength=WRAP, justify='left')
         self.finish_title.pack(anchor='w')
         self.finish_text = ttk.Label(f, wraplength=WRAP, justify='left')
@@ -337,6 +339,11 @@ class App:
         self.finish_steps.pack(fill='x', pady=(0, dpi.px(8)))
         self.finish_notice = self.notice(f)
         self.finish_notice.pack(fill='x', pady=(dpi.px(8), 0))
+        self.driver_frame = ttk.LabelFrame(f)
+        self.bind_text(self.driver_frame, 'text', 'ui.graphics_drivers')
+        for vendor, url in driver_help.DRIVER_URLS.items():
+            ttk.Button(self.driver_frame, text=vendor, command=lambda link=url: webbrowser.open(link)).pack(
+                side='left', padx=dpi.px(8), pady=dpi.px(8))
         return f
 
     # ---- form -----------------------------------------------------------------------------------------------------
@@ -586,6 +593,12 @@ class App:
             if m.log_path:
                 text += '\n\n' + self.cat('ui.log_file', path=m.log_path)
         self.finish_text.configure(text=text)
+        playable = driver_help.game_path(m.dest or '').is_file() and (result == 'ok' or self.rebuild)
+        self.play_button.state(['!disabled' if playable else 'disabled'])
+        if driver_help.needed(m.error):
+            self.driver_frame.pack(fill='x', pady=(dpi.px(8), 0))
+        else:
+            self.driver_frame.pack_forget()
         for w in self.finish_steps.winfo_children():
             w.destroy()
         for s in m.steps:
@@ -599,11 +612,19 @@ class App:
 
     def start_game(self):
         """Starts the game of the install folder and closes the window."""
-        dest = Path(self.vars['dest'].get().strip())
-        exe = dest / ('totk.exe' if os.name == 'nt' else 'totk')
+        dest = Path(self.model.dest or self.vars['dest'].get().strip())
+        exe = driver_help.game_path(dest)
         flags = subprocess.DETACHED_PROCESS if os.name == 'nt' else 0
-        if exe.is_file():
-            subprocess.Popen([str(exe)], cwd=str(dest), creationflags=flags, close_fds=True)
+        if not exe.is_file():
+            self.play_button.state(['disabled'])
+            return
+        try:
+            from . import game_launch
+            command, env = game_launch.command_and_environment(dest)
+            subprocess.Popen(command, cwd=str(dest), env=env, creationflags=flags, close_fds=True)
+        except OSError as error:
+            messagebox.showerror(self.cat('ui.title'), self.cat('ui.launch_failed', detail=str(error)))
+            return
         self.root.destroy()
 
     def open_folder(self):
@@ -720,6 +741,11 @@ def selftest(layout, shots=None):
             app.model.finish(1)
             app.refresh_finish()
             shot(f'finish-failed-{tag}')
+            app.model.error = ('check.vulkan_missing', {}, None)
+            app.refresh_finish()
+            shot(f'finish-driver-help-{tag}')
+            if not app.driver_frame.winfo_manager():
+                raise AssertionError('Graphics setup failure must show vendor driver links')
             app.model = Model()
             app.model.finish(3)
             app.refresh_finish()

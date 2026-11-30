@@ -1758,6 +1758,8 @@ void plat_gpu_load(PlatLoad *l, float *load_pct, float *vram_used_mb) {
     if (read_u64_file(path, &v)) *vram_used_mb = (float)(v >> 20);
 }
 
+int plat_resident_budget(void) { return 0; }
+
 void plat_mem_info(float *used_mb, float *total_mb, float *proc_mb) {
     *used_mb = *total_mb = *proc_mb = -1;
     FILE *f = fopen("/proc/meminfo", "r");

@@ -209,5 +209,8 @@
  "lang.ru": "Russo",
  "lang.ko": "Coreano",
  "lang.zh-Hans": "Chinês (Simplificado)",
- "lang.zh-Hant": "Chinês (Tradicional)"
+ "lang.zh-Hant": "Chinês (Tradicional)",
+ "ui.graphics_drivers": "Atualizar driver de vídeo",
+ "check.gpu_extensions": "O driver de vídeo não informa os recursos necessários. Atualize o driver e tente instalar novamente.",
+ "ui.launch_failed": "Não foi possível iniciar o jogo: {detail}"
 }

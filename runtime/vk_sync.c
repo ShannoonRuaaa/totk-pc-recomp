@@ -455,6 +455,9 @@ uint64_t vk_sync_submit(const uint64_t *handles, int n) {
     // Before the first object is resolved: what any thread destroys from here on waits for this value (vk_memory.c
     // defer), since the recording may already name it.
     vk_mem_note_fence(fence);
+    // Between submissions: no recording holds a texture image, so textures may move to other images here (vk_texture.c
+    // compaction, TOTK_TEX_COMPACT); the present's empty submissions skip it.
+    if (n > 0) vk_texture_compact_step();
     CmdSlot *s = take_slot(c, fence);
     uint64_t t0 = perf_begin();
     rec_begin(s->cb, fence, VK_CRUMB_SUBMIT, fence);   // begun by the recorder when it records the part

@@ -1,3 +1,5 @@
+// Shadow pending-word merge backported from TotK Recomp commits cabbfc5c, 77a52e45, f8e0a7b3 and 54735016,
+// MIT, Copyright (c) 2026 Valiantsin Dzerakh; see THIRD_PARTY_NOTICES.md and LICENSE.
 // Vulkan memory of the graphics layer: NVN memory pools as Vulkan
 // buffers, the virtual-pool page table, GPU address resolution, page write generations for re-uploads, and the
 // upload batch (command buffer, staging buffers, deferred destruction) that vk_texture.c records into.
@@ -643,6 +645,10 @@ uint64_t vk_mem_host_room(void) {
     if (at && now - at < 250) return __atomic_load_n(&room_cached, __ATOMIC_RELAXED);   // a query costs a system call
     uint64_t commit, phys;
     plat_mem_room(&commit, &phys);
+    // The game's heap commits on first use (memory.c, heap_fault): the part it has not touched yet is commit it can
+    // still claim, which an eagerly committed heap had already taken. Its physical memory was never taken either way.
+    uint64_t later = mem_heap_uncommitted();
+    if (commit != UINT64_MAX) commit = commit > later ? commit - later : 0;
     uint64_t r = host_backed == HB_UMA && phys < commit ? phys : commit;
     r = r == UINT64_MAX ? r : r > room_reserve ? r - room_reserve : 0;
     __atomic_store_n(&room_cached, r, __ATOMIC_RELAXED);
@@ -989,14 +995,21 @@ static int query_stamp(uint64_t lo, uint64_t hi, uint32_t g) {
 // - CPU -> shadow: right before each submit (vk_mem_shadow_sync), the pools the replay resolved since the last one are
 //   queried for written pages; pages stamped after a pool's sgen are copied in by the CPU.
 // - GPU -> guest: the replay notes each GPU write into CPU-visible memory at record time (vk_mem_gpu_pending) and
-//   reports it at the fence (vk_gpu_written), which copies those bytes back into guest memory. Until then the CPU
-//   copies skip them: a page the CPU and the GPU both write keeps the GPU's bytes.
+//   reports it at the fence (vk_gpu_written), which copies the bytes the GPU changed back into guest memory.
+// Both directions go word by word while a write is pending, as the write-back merge does for imported pools: TotK's
+// particle emitters write a new particle's whole record into a free slot of a buffer the simulation shaders update
+// every frame, so that buffer is always pending. A whole-range copy back put the shadow's stale words over the fresh
+// spawns, and a CPU copy that skipped pending ranges never let them reach the GPU: falling rain showed only its
+// splashes. Each pending range keeps a base, the words guest memory and the shadow last agreed on (the shadow's bytes
+// when the range became pending). The CPU copy takes the words where guest memory differs from the base; the fence
+// copy back takes the words where the shadow differs from it. A word both changed takes the GPU's. TOTK_WB_MERGE=0
+// skips the pending ranges in the CPU copy and copies them back whole, as before.
 // TOTK_SHADOW=1/0 (shadow in totk.ini) forces the mode on or off; the default is on for Linux and Wine.
-typedef struct { uint64_t lo, hi; } SRange;
+typedef struct { uint64_t lo, hi; uint8_t *base; int refs; } SRange;
 static PlatMutex shadow_lock = PLAT_MUTEX_INIT;   // after pool_lock; before gen_lock
 static PoolRec **stouch;                          // shadow_lock: pools resolved since the last sync
 static int nstouch, cstouch;
-static SRange *spend;                             // shadow_lock: GPU writes recorded and not copied back yet
+static SRange *spend;                             // shadow_lock: distinct GPU writes recorded and not copied back yet
 static int nspend, cspend;
 static int64_t s_live_n, s_live_bytes;            // shadow_lock
 static uint64_t s_syncs, s_copied, s_queries, s_untracked, s_wb_bytes, s_ticks;   // shadow_lock: since the last log
@@ -1062,15 +1075,102 @@ static void shadow_forget(PoolRec *r) {
     plat_mutex_unlock(&shadow_lock);
 }
 
-// shadow_lock held: copies guest [a, b) into the shadow, leaving out the bytes of GPU writes not copied back yet
-// (spend from index i on).
+// TOTK_WB_MERGE: the write-back merge of mirrors (wb_merge_record) and the word merge of the shadow's pending ranges.
+static int merge_on = -1;
+static int merge_wanted(void) {
+    if (merge_on < 0) {
+        merge_on = cfg_bool("TOTK_WB_MERGE");
+        rt_log("mem: write-back merge %s (TOTK_WB_MERGE)", merge_on ? "on" : "off");
+    }
+    return merge_on;
+}
+
+// The word at byte offset i of p's n bytes; a last word shorter than 4 bytes reads as zero-extended. The common case
+// is a fixed 4-byte load: a memcpy of variable size is a library call per word.
+static uint32_t word_at(const uint8_t *p, uint64_t i, uint64_t n) {
+    uint32_t v = 0;
+    if (n - i >= 4) memcpy(&v, p + i, 4);
+    else memcpy(&v, p + i, n - i);
+    return v;
+}
+
+// A run of differing words from *at on, as byte offsets [*at, *end) of x and y (n bytes, the last word may be shorter);
+// 0 when none is left.
+static int diff_run(const uint8_t *x, const uint8_t *y, uint64_t n, uint64_t *at, uint64_t *end) {
+    uint64_t i = *at;
+    while (i + 64 <= n && !memcmp(x + i, y + i, 64)) i += 64;   // most words are equal: skip them a block at a time
+    while (i < n && word_at(x, i, n) == word_at(y, i, n)) i += 4;
+    if (i >= n) return 0;
+    uint64_t j = i + 4;
+    while (j < n && word_at(x, j, n) != word_at(y, j, n)) j += 4;
+    *at = i, *end = j < n ? j : n;
+    return 1;
+}
+
+// The pending ranges with a base over a guest range, found once per merge rather than once per differing run: the
+// game's particle buffers differ in many short runs, and about a hundred ranges are pending at a time. n < 0: more than
+// BASES_NEAR, every range is checked.
+#define BASES_NEAR 16
+typedef struct { int n, at[BASES_NEAR]; } BaseSet;
+
+// shadow_lock held: the pending ranges with a base over guest [a, b). Valid while spend is unchanged.
+static void bases_over(uint64_t a, uint64_t b, BaseSet *s) {
+    s->n = 0;
+    for (int i = 0; i < nspend; i++) {
+        if (!spend[i].base || spend[i].lo >= b || spend[i].hi <= a) continue;
+        if (s->n == BASES_NEAR) { s->n = -1; return; }
+        s->at[s->n++] = i;
+    }
+}
+
+// shadow_lock held: src's bytes become guest [a, b) in p's base, where they overlap.
+static void base_put(const SRange *p, uint64_t a, uint64_t b, const uint8_t *src) {
+    if (!p->base || p->lo >= b || p->hi <= a) return;
+    uint64_t x = a > p->lo ? a : p->lo, y = b < p->hi ? b : p->hi;
+    memcpy(p->base + (x - p->lo), src + (x - a), y - x);
+}
+
+// shadow_lock held: src's bytes become guest [a, b) in the base of every pending range over them; s holds those
+// ranges for a span that contains [a, b).
+static void base_set(const BaseSet *s, uint64_t a, uint64_t b, const uint8_t *src) {
+    if (s->n < 0) {
+        for (int i = 0; i < nspend; i++) base_put(&spend[i], a, b, src);
+        return;
+    }
+    for (int k = 0; k < s->n; k++) base_put(&spend[s->at[k]], a, b, src);
+}
+
+static void shadow_put(PoolRec *r, uint64_t a, uint64_t b);
+
+// shadow_lock held: the words of guest [a, b), inside pending range p, that differ from p's base go into the shadow.
+static void shadow_merge(PoolRec *r, uint64_t a, uint64_t b, const SRange *p) {
+    const uint8_t *g = (const uint8_t *)(uintptr_t)a;
+    uint64_t x = 0, y;
+    BaseSet bs;
+    bases_over(a, b, &bs);
+    while (diff_run(g, p->base + (a - p->lo), b - a, &x, &y)) {
+        base_set(&bs, a + x, a + y, g + x);
+        shadow_put(r, a + x, a + y);
+        x = y;
+    }
+}
+
+// shadow_lock held: copies guest [a, b) into the shadow; the bytes of GPU writes not copied back yet (spend from index
+// i on) only where the CPU changed them.
 static void shadow_copy(PoolRec *r, uint64_t a, uint64_t b, int i) {
     for (; i < nspend; i++)
         if (spend[i].lo < b && spend[i].hi > a) {
             if (spend[i].lo > a) shadow_copy(r, a, spend[i].lo, i + 1);
             if (spend[i].hi < b) shadow_copy(r, spend[i].hi, b, i + 1);
+            if (spend[i].base)
+                shadow_merge(r, a > spend[i].lo ? a : spend[i].lo, b < spend[i].hi ? b : spend[i].hi, &spend[i]);
             return;
         }
+    shadow_put(r, a, b);
+}
+
+// shadow_lock held: guest [a, b) into the shadow.
+static void shadow_put(PoolRec *r, uint64_t a, uint64_t b) {
     if (sdefer_now) {   // the GPU copies it later: the bytes are read from guest memory when the prologue is recorded
         if (ndq == cdq) grow((void **)&dq, &cdq, sizeof *dq);
         dq[ndq++] = (DRange){r, a, b - a};
@@ -1240,12 +1340,35 @@ void vk_mem_shadow_sync(uint64_t fence) {
 
 int vk_mem_shadow_deferred(void) { return ndq; }
 
+// Record time: the range's base is the shadow's bytes, except where an overlapping pending range has one: the GPU may
+// have written those shadow bytes since.
 void vk_mem_gpu_pending(uint64_t addr, uint64_t size) {
     if (!shadow_on || !size) return;
+    uint64_t lo = addr, hi = addr + size;
+    plat_mutex_lock_shared(&pool_lock);
+    const pidx_ent *e = pidx_find(&pool_index, addr, size);
+    PoolRec *r = e ? e->buf : NULL;
     plat_mutex_lock(&shadow_lock);
-    if (nspend == cspend) grow((void **)&spend, &cspend, sizeof *spend);
-    spend[nspend++] = (SRange){addr, addr + size};
+    int i = 0;
+    while (i < nspend && (spend[i].lo != lo || spend[i].hi != hi)) i++;
+    if (i < nspend) {
+        spend[i].refs++;
+    } else {
+        uint8_t *base = NULL;
+        if (r && r->smap && lo >= r->import_lo && hi <= r->import_hi && merge_wanted() && (base = malloc(size))) {
+            memcpy(base, r->smap + (lo - r->import_lo), size);
+            for (int k = 0; k < nspend; k++) {
+                const SRange *p = &spend[k];
+                if (!p->base || p->lo >= hi || p->hi <= lo) continue;
+                uint64_t x = lo > p->lo ? lo : p->lo, y = hi < p->hi ? hi : p->hi;
+                memcpy(base + (x - lo), p->base + (x - p->lo), y - x);
+            }
+        }
+        if (nspend == cspend) grow((void **)&spend, &cspend, sizeof *spend);
+        spend[nspend++] = (SRange){lo, hi, base, 1};
+    }
     plat_mutex_unlock(&shadow_lock);
+    plat_mutex_unlock_shared(&pool_lock);
 }
 
 void vk_gpu_written(uint64_t addr, uint64_t size) {
@@ -1254,13 +1377,27 @@ void vk_gpu_written(uint64_t addr, uint64_t size) {
         const pidx_ent *e = pidx_find(&pool_index, addr, size);
         PoolRec *r = e ? e->buf : NULL;
         plat_mutex_lock(&shadow_lock);
+        int k = 0;
+        while (k < nspend && (spend[k].lo != addr || spend[k].hi != addr + size)) k++;
         if (r && r->smap && addr >= r->import_lo && addr + size <= r->import_hi) {
             mem_thaw(addr, size);
-            memcpy((void *)(uintptr_t)addr, r->smap + (addr - r->import_lo), size);
-            s_wb_bytes += size;
+            const uint8_t *s = r->smap + (addr - r->import_lo);
+            if (k < nspend && spend[k].base) {
+                uint64_t x = 0, y;
+                BaseSet bs;
+                bases_over(addr, addr + size, &bs);
+                while (diff_run(s, spend[k].base, size, &x, &y)) {
+                    memcpy((void *)(uintptr_t)(addr + x), s + x, y - x);
+                    base_set(&bs, addr + x, addr + y, (const uint8_t *)(uintptr_t)(addr + x));
+                    s_wb_bytes += y - x;
+                    x = y;
+                }
+            } else {
+                memcpy((void *)(uintptr_t)addr, s, size);
+                s_wb_bytes += size;
+            }
         }
-        for (int i = 0; i < nspend; i++)
-            if (spend[i].lo == addr && spend[i].hi == addr + size) { spend[i] = spend[--nspend]; break; }
+        if (k < nspend && !--spend[k].refs) free(spend[k].base), spend[k] = spend[--nspend];
         plat_mutex_unlock(&shadow_lock);
         plat_mutex_unlock_shared(&pool_lock);
     }
@@ -1466,7 +1603,7 @@ static PlatMutex mirror_stat_lock = PLAT_MUTEX_INIT;
 static volatile int64_t m_live_n, m_live_bytes, m_refused_n[MR_N], m_refused_bytes[MR_N];
 static volatile int64_t m_flush_calls, m_flush_bytes, v_pages, v_skipped, v_mismatch;
 
-static void mirror_mode(int discrete) {
+static void mirror_mode(int discrete, int host_import) {
     const char *e = cfg_value("TOTK_MEMORY");
     int mode = discrete ? 1 : 0;   // 0 import, 1 mirror, 2 verify
     const char *why = discrete ? "auto, discrete gpu" : "auto, uma";
@@ -1496,6 +1633,10 @@ static void mirror_mode(int discrete) {
 #else
     shadow_on = !sh || !*sh || strcmp(sh, "0");
 #endif
+    if (!host_import) {
+        shadow_on = 1;
+        rt_log("mem: host import unavailable: shadow storage required, including when TOTK_SHADOW=0");
+    }
     defer_on = shadow_on && cfg_bool("TOTK_SYNC_AHEAD") && cfg_bool("TOTK_SHADOW_DEFER");
     if (defer_on) rt_log("mem: TOTK_SHADOW_DEFER: shadow updates that wait for a reader are queued for the GPU instead");
     if (shadow_on) rt_log("mem: shadow storage: CPU-visible pools are host-visible copies of guest memory, not imports%s",
@@ -1802,7 +1943,6 @@ static PlatMutex snap_pool_lock = PLAT_MUTEX_INIT;
 static SnapChunk snap_pool[SNAP_POOL_N];
 static int nsnap_pool;
 static uint64_t snap_pool_bytes;
-static int merge_on = -1;
 static struct {
     int tried, ok;
     PFN_vkCmdPushDescriptorSetKHR push;
@@ -1845,11 +1985,7 @@ fail:
 }
 
 static int merging(void) {
-    if (merge_on < 0) {
-        merge_on = cfg_bool("TOTK_WB_MERGE");
-        rt_log("mem: write-back merge %s (TOTK_WB_MERGE)", merge_on ? "on" : "off");
-    }
-    if (!merge_on) return 0;
+    if (!merge_wanted()) return 0;
     if (!WM.tried) merge_init(vk_ctx());
     return WM.ok;
 }
@@ -2374,6 +2510,19 @@ static void mirror_log(uint64_t frame) {
 // With TOTK_TRACE=perf every 600 frames: what holds device-local memory, to see what grows over a long session.
 // VMA's blocks and allocations on the device-local heaps, texture entries with their own memory, the VRAM mirrors and
 // the objects waiting for their last submission to retire.
+static VmaPool tex_pool;   // vk_texture_image's pool (below)
+static void vram_pools_log(uint64_t frame);
+static uint32_t memory_objects(VkCtx *c);
+// vk_texture_image's images with memory of their own under a quarter block (TOTK_TEX_DEDICATED_KIB), and the image
+// frees of collect_locked: counts, time and the longest, logged and reset by vram_pools_log.
+static volatile int64_t ded_n, ded_ns, ded_max_ns, ded_fallback, ded_capped;
+static volatile int64_t free_n, free_ns, free_max_ns;
+
+static void max64(volatile int64_t *m, int64_t v) {
+    int64_t o = __atomic_load_n(m, __ATOMIC_RELAXED);
+    while (v > o && !__atomic_compare_exchange_n(m, &o, v, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+}
+
 static void vram_log(uint64_t frame) {
     VkCtx *c = vk_ctx();
     if (!c) return;
@@ -2394,11 +2543,73 @@ static void vram_log(uint64_t frame) {
            (unsigned long long)t.released, (unsigned long long)t.own_released, t.bytes_released / M, (long long)m_live_n,
            m_live_bytes / M, dead_pending());
     vk_texture_released_log(frame);
+    vram_pools_log(frame);
+}
+
+// Where VMA's block bytes beyond its allocations sit: the texture pool, and each memory type (pools included). A block
+// goes back to the driver only once it is empty, and where device memory takes process commit (vk_mem_host_probe) the
+// difference is commit that backs nothing. Dedicated allocations count as full blocks of their own.
+static void vram_pools_log(uint64_t frame) {
+    VkCtx *c = vk_ctx();
+    if (!c) return;
+    const double M = 1048576.0;
+    char line[1024];
+    int n = 0;
+    if (tex_pool) {
+        VmaDetailedStatistics s;
+        vmaCalculatePoolStatistics(c->vma, tex_pool, &s);
+        n += snprintf(line + n, sizeof line - n, "texture pool %u blocks %.0f MiB, %u allocations %.0f MiB, %u free ranges "
+                      "(largest %.1f MiB)", s.statistics.blockCount, s.statistics.blockBytes / M,
+                      s.statistics.allocationCount, s.statistics.allocationBytes / M, s.unusedRangeCount,
+                      s.unusedRangeCount ? s.unusedRangeSizeMax / M : 0.0);
+    }
+    VmaTotalStatistics t;
+    vmaCalculateStatistics(c->vma, &t);
+    for (uint32_t i = 0; i < c->mem_props.memoryTypeCount && n < (int)sizeof line - 96; i++) {
+        const VmaDetailedStatistics *s = &t.memoryType[i];
+        if (!s->statistics.blockCount) continue;
+        n += snprintf(line + n, sizeof line - n, "; type %u: %u blocks %.0f MiB, %u allocations %.0f MiB, %u free ranges", i,
+                      s->statistics.blockCount, s->statistics.blockBytes / M, s->statistics.allocationCount,
+                      s->statistics.allocationBytes / M, s->unusedRangeCount);
+    }
+    rt_log("mem: vram pools frame %llu: %s", (unsigned long long)frame, line);
+    vk_texture_compact_log(frame);
+    if (tex_pool) {   // vk_texture_image's own-memory images and collect_locked's image frees since the last line
+        int64_t n = plat_xchg64(&ded_n, 0), ns = plat_xchg64(&ded_ns, 0), mx = plat_xchg64(&ded_max_ns, 0);
+        int64_t fn = plat_xchg64(&free_n, 0), fns = plat_xchg64(&free_ns, 0), fmx = plat_xchg64(&free_max_ns, 0);
+        rt_log("mem: textures frame %llu: %lld got memory of their own under a quarter block (%.3f ms avg, %.2f ms max), "
+               "%lld fell back to the pool, %lld at the object cap; %lld image frees (%.3f ms avg, %.2f ms max); "
+               "%u device memory objects", (unsigned long long)frame, (long long)n, n ? (double)ns / 1e6 / (double)n : 0.0,
+               (double)mx / 1e6, (long long)plat_xchg64(&ded_fallback, 0), (long long)plat_xchg64(&ded_capped, 0),
+               (long long)fn, fn ? (double)fns / 1e6 / (double)fn : 0.0, (double)fmx / 1e6, memory_objects(c));
+    }
+    // TOTK_VMA_DUMP=<frame>,<frame>,...: VMA's detailed map (every block and suballocation; texture-pool allocations
+    // carry their kind, size and creation time, vk_texture.c create_tex) as vma-<frame>.json in the working directory.
+    const char *want = cfg_get("TOTK_VMA_DUMP");
+    char key[24];
+    snprintf(key, sizeof key, "%llu", (unsigned long long)frame);
+    for (const char *s = want; s && *s; s += strcspn(s, ",") + (s[strcspn(s, ",")] == ',')) {
+        if (strncmp(s, key, strlen(key)) || (s[strlen(key)] && s[strlen(key)] != ',')) continue;
+        char *json = NULL;
+        vmaBuildStatsString(c->vma, &json, VK_TRUE);
+        char path[64];
+        snprintf(path, sizeof path, "vma-%llu.json", (unsigned long long)frame);
+        int ok = json && plat_file_write(path, json, strlen(json));
+        rt_log("mem: VMA map at frame %llu %s %s", (unsigned long long)frame, ok ? "written to" : "could not be written to", path);
+        if (json) vmaFreeStatsString(c->vma, json);
+        break;
+    }
+}
+
+int vk_vma_dump_on(void) {
+    static int on = -1;
+    if (on < 0) on = cfg_get("TOTK_VMA_DUMP") != NULL;
+    return on;
 }
 
 // Device class: INTEGRATED -> uma; a discrete GPU with a DEVICE_LOCAL heap of 1 GiB or more beside a
 // heap that is not device-local (host memory) -> discrete; otherwise uma (import everywhere). Sets the mirror mode.
-void vk_mem_class_log(const VkPhysicalDeviceProperties *p, const VkPhysicalDeviceMemoryProperties *m) {
+void vk_mem_class_log(const VkPhysicalDeviceProperties *p, const VkPhysicalDeviceMemoryProperties *m, int host_import) {
     int big_local = -1, host_heap = -1;
     for (uint32_t h = 0; h < m->memoryHeapCount; h++) {
         if (m->memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
@@ -2440,7 +2651,7 @@ void vk_mem_class_log(const VkPhysicalDeviceProperties *p, const VkPhysicalDevic
     if (host_backed == HB_UMA)
         rt_log("mem: device memory against system memory: commit and physical memory (uma), reserve %llu MiB "
                "(TOTK_MEM_RESERVE_MIB)", (unsigned long long)(room_reserve >> 20));
-    mirror_mode(discrete);
+    mirror_mode(discrete, host_import);
 }
 
 // ---------------------------------------------------------------- upload batches and deferred destruction
@@ -2521,7 +2732,15 @@ static void collect_locked(VkCtx *c) {
                          d->tl, tl);
         switch (d->kind) {
         case DEAD_IMAGE: vkDestroyImage(c->device, (VkImage)(uintptr_t)d->handle, NULL); break;
-        case DEAD_IMAGE_VMA: vmaDestroyImage(c->vma, (VkImage)(uintptr_t)d->handle, d->alloc); break;
+        case DEAD_IMAGE_VMA: {   // timed: an image with memory of its own frees it here (vk_texture_image)
+            uint64_t t0 = plat_now_ns();
+            vmaDestroyImage(c->vma, (VkImage)(uintptr_t)d->handle, d->alloc);
+            int64_t ns = (int64_t)(plat_now_ns() - t0);
+            plat_inc64(&free_n);
+            __atomic_add_fetch(&free_ns, ns, __ATOMIC_RELAXED);
+            max64(&free_max_ns, ns);
+            break;
+        }
         case DEAD_VIEW: vkDestroyImageView(c->device, (VkImageView)(uintptr_t)d->handle, NULL); break;
         case DEAD_BUFFER_VMA: vmaDestroyBuffer(c->vma, (VkBuffer)(uintptr_t)d->handle, d->alloc); break;
         }
@@ -2572,7 +2791,13 @@ void vk_upload_end(void) { plat_rmutex_unlock(&cmd_lock); }
 // the headroom thread (vk_headroom.c) or a burst of uploads held every staging allocation of the render thread: one
 // took 47-50 ms, for a few bytes, in the first frame after a save load. Larger buffers than a block go to the default
 // pool.
-#define STG_BLOCK (64ull << 20)
+// Smaller upload blocks reduce retained staging/scratch memory. Large uploads still use the default pools.
+static uint64_t upload_block(void) {
+    int mib = cfg_int("TOTK_UPLOAD_BLOCK_MIB");
+    if (mib < 4 || mib > 64) mib = 64;
+    return (uint64_t)mib << 20;
+}
+#define STG_BLOCK upload_block()
 #define STG_MIN_BLOCKS 2
 static VmaPool stg_pool;
 static int stg_pool_tried;
@@ -2699,7 +2924,7 @@ void vk_mem_shadow_prologue(VkCommandBuffer cb, uint64_t fence) {
 // a pool of its own, like staging, so the replay thread neither waits on the default pool's lock while another thread
 // makes a block there (the headroom thread: about 8 ms for 256 MiB) nor makes one itself for a few MiB. One block
 // of SCR_BLOCK is kept from the first use; larger buffers than half a block go to the default pool.
-#define SCR_BLOCK (64ull << 20)
+#define SCR_BLOCK upload_block()
 static VmaPool scr_pool;
 static int scr_pool_tried;
 
@@ -2752,10 +2977,28 @@ VkDeviceSize vk_upload_held(void) { return open_active ? open_b.held : 0; }
 // with the image; so do images the driver prefers that for, and images the pool's memory type does not take. VMA
 // checks neither for a custom pool (VmaAllocator_T::AllocateMemory takes the pool's type as it is), so the image's
 // requirements are read here first.
-static VmaPool tex_pool;
 static uint32_t tex_type;
 static VkDeviceSize tex_block;
 static int tex_pool_tried;
+// TOTK_TEX_DEDICATED_KIB (default 0: a quarter block): images of at least this many KiB get memory of their own too.
+// Survivors pin the pool's blocks after a scene's textures go: in a 2-minute sky-island run the pool ended with 688 MiB
+// of 16 MiB blocks around 362 MiB of textures, 23 blocks under half full, and smaller blocks only won back about 100 MiB.
+// An image with memory of its own gives it back to the driver with the image (collect_locked), so the pool keeps only
+// the small images; 128-256 KiB and up were 75-93% of the pool's bytes there. Same image, same memory type: only where
+// its memory comes from changes. Each such allocation is one more VkDeviceMemory: below a quarter of the device's
+// maxMemoryAllocationCount in use (VMA's blocks and dedicated allocations plus the imported pools) and on any failure
+// the image goes to the pool as before.
+static VkDeviceSize tex_ded;
+static uint32_t tex_ded_cap;
+
+// Device memory objects in use: VMA's (blocks and dedicated allocations, every heap) and the imported pools.
+static uint32_t memory_objects(VkCtx *c) {
+    VmaBudget vb[VK_MAX_MEMORY_HEAPS];
+    vmaGetHeapBudgets(c->vma, vb);
+    uint64_t n = (uint64_t)__atomic_load_n(&pool_index.n, __ATOMIC_RELAXED);
+    for (uint32_t h = 0; h < c->mem_props.memoryHeapCount && h < VK_MAX_MEMORY_HEAPS; h++) n += vb[h].statistics.blockCount;
+    return n > UINT32_MAX ? UINT32_MAX : (uint32_t)n;
+}
 
 static void tex_pool_init(VkCtx *c, const VkImageCreateInfo *ci) {
     plat_once(&cmd_once, cmd_init, NULL);
@@ -2770,9 +3013,15 @@ static void tex_pool_init(VkCtx *c, const VkImageCreateInfo *ci) {
         }
         if (tex_pool) {
             vk_headroom_pool(tex_pool, tex_type, tex_block);
-            rt_log("vk: texture pool: blocks of %llu MiB in memory type %u; images of %llu MiB or more get memory of "
-                   "their own (TOTK_TEX_BLOCK_MIB)", (unsigned long long)(tex_block >> 20), tex_type,
-                   (unsigned long long)(tex_block >> 22));
+            int kib = cfg_int("TOTK_TEX_DEDICATED_KIB");
+            tex_ded = kib > 0 ? (VkDeviceSize)kib << 10 : tex_block / 4;
+            if (tex_ded > tex_block / 4) tex_ded = tex_block / 4;
+            uint32_t most = c->props.limits.maxMemoryAllocationCount;
+            tex_ded_cap = most / 4 ? most / 4 : 1;
+            rt_log("vk: texture pool: blocks of %llu MiB in memory type %u; images of %llu KiB or more get memory of "
+                   "their own (TOTK_TEX_BLOCK_MIB, TOTK_TEX_DEDICATED_KIB) while under %u device memory objects are in use "
+                   "(a quarter of the device's %u)", (unsigned long long)(tex_block >> 20), tex_type,
+                   (unsigned long long)(tex_ded >> 10), tex_ded_cap, most);
         } else {
             rt_log("vk: texture pool %s: textures go to the default pools (TOTK_TEX_BLOCK_MIB)",
                    tex_block ? "unavailable" : "off");
@@ -2782,20 +3031,69 @@ static void tex_pool_init(VkCtx *c, const VkImageCreateInfo *ci) {
     plat_rmutex_unlock(&cmd_lock);
 }
 
+static _Thread_local int last_pooled;   // vk_texture_image put this thread's last image into the texture pool
+
 VkResult vk_texture_image(const VkImageCreateInfo *ci, VkImage *img, VmaAllocation *alloc) {
     VkCtx *c = vk_ctx();
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    last_pooled = 0;
     if (!__atomic_load_n(&tex_pool_tried, __ATOMIC_ACQUIRE)) tex_pool_init(c, ci);
     if (tex_pool) {
         VkDeviceImageMemoryRequirements q = {.sType = VK_STRUCTURE_TYPE_DEVICE_IMAGE_MEMORY_REQUIREMENTS, .pCreateInfo = ci};
         VkMemoryDedicatedRequirements dr = {.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS};
         VkMemoryRequirements2 mr = {.sType = VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, .pNext = &dr};
         vkGetDeviceImageMemoryRequirements(c->device, &q, &mr);
-        if (dr.requiresDedicatedAllocation || dr.prefersDedicatedAllocation || mr.memoryRequirements.size >= tex_block / 4)
+        VkDeviceSize size = mr.memoryRequirements.size;
+        int pool_ok = mr.memoryRequirements.memoryTypeBits >> tex_type & 1;
+        if (dr.requiresDedicatedAllocation || dr.prefersDedicatedAllocation || size >= tex_block / 4)
             ai.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
-        else if (mr.memoryRequirements.memoryTypeBits >> tex_type & 1)
-            ai = (VmaAllocationCreateInfo){.usage = VMA_MEMORY_USAGE_UNKNOWN, .pool = tex_pool};   // the pool's type
+        else if (pool_ok) {
+            VmaAllocationCreateInfo pooled = {.usage = VMA_MEMORY_USAGE_UNKNOWN, .pool = tex_pool};   // the pool's type
+            if (size >= tex_ded && memory_objects(c) >= tex_ded_cap) plat_inc64(&ded_capped);
+            else if (size >= tex_ded) {
+                // memory of its own (TOTK_TEX_DEDICATED_KIB), in the pool's memory type; the pool if that fails
+                VmaAllocationCreateInfo own = {.usage = VMA_MEMORY_USAGE_UNKNOWN,
+                                               .flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT,
+                                               .memoryTypeBits = 1u << tex_type};
+                uint64_t t0 = plat_now_ns();
+                VkResult r = vmaCreateImage(c->vma, ci, &own, img, alloc, NULL);
+                int64_t ns = (int64_t)(plat_now_ns() - t0);
+                if (r == VK_SUCCESS) {
+                    plat_inc64(&ded_n);
+                    __atomic_add_fetch(&ded_ns, ns, __ATOMIC_RELAXED);
+                    max64(&ded_max_ns, ns);
+                    return r;
+                }
+                plat_inc64(&ded_fallback);
+            }
+            VkResult r = vmaCreateImage(c->vma, ci, &pooled, img, alloc, NULL);
+            last_pooled = r == VK_SUCCESS;
+            return r;
+        }
     }
+    return vmaCreateImage(c->vma, ci, &ai, img, alloc, NULL);
+}
+
+int vk_texture_image_pooled(void) { return last_pooled; }
+
+// Texture-pool compaction (vk_texture.c vk_texture_compact_step): the pool's block size and how much of its blocks
+// textures use; 0 without the pool.
+int vk_tex_pool_stats(VkDeviceSize *block, VkDeviceSize *block_bytes, VkDeviceSize *alloc_bytes) {
+    VkCtx *c = vk_ctx();
+    if (!tex_pool || !c) return 0;
+    VmaStatistics s;
+    vmaGetPoolStatistics(c->vma, tex_pool, &s);
+    *block = tex_block, *block_bytes = s.blockBytes, *alloc_bytes = s.allocationBytes;
+    return 1;
+}
+
+// An image made from ci in the texture pool's existing blocks only (NEVER_ALLOCATE: no block is made for it). VMA tries
+// a device-local pool's blocks with the least free space first (VmaBlockVector::AllocatePage, default strategy).
+VkResult vk_tex_pool_image(const VkImageCreateInfo *ci, VkImage *img, VmaAllocation *alloc) {
+    VkCtx *c = vk_ctx();
+    if (!tex_pool || !c) return VK_ERROR_FEATURE_NOT_PRESENT;
+    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_UNKNOWN, .pool = tex_pool,
+                                  .flags = VMA_ALLOCATION_CREATE_NEVER_ALLOCATE_BIT};
     return vmaCreateImage(c->vma, ci, &ai, img, alloc, NULL);
 }
 
@@ -2988,6 +3286,7 @@ void vk_mem_shutdown(void) {
     nsnap_pool = 0, snap_pool_bytes = 0;
     plat_mutex_unlock(&snap_pool_lock);
     plat_mutex_lock(&shadow_lock);
+    for (int i = 0; i < nspend; i++) free(spend[i].base);
     nstouch = nspend = 0;   // shadows too
     s_live_n = s_live_bytes = 0;
     plat_mutex_unlock(&shadow_lock);

@@ -544,6 +544,29 @@ static void tfr_note(const VkExecTarget *t, uint64_t stamp) {
     plat_mutex_unlock(&tfr_lock);
 }
 
+// A texture moved to another image (vk_texture.c compaction, between submissions): its subresources keep the frames
+// they were rendered in under the new handle, so a per-frame target does not read as a one-shot draw (prepare_draw)
+// for the frame after the move. Each entry goes to the way of the new key's set rendered longest ago, as tfr_note.
+void vk_exec_tfr_moved(VkImage old, VkImage now) {
+    TargetFrames moved[64];
+    int n = 0;
+    plat_mutex_lock(&tfr_lock);
+    for (int s = 0; s < TFR_SETS; s++)   // lifted out first, so an insert cannot land on an entry not looked at yet
+        for (int w = 0; w < TFR_WAYS; w++)
+            if (tfr[s][w].image == old) {
+                if (n < 64) moved[n] = tfr[s][w], moved[n++].image = now;
+                tfr[s][w] = (TargetFrames){0};
+            }
+    for (int i = 0; i < n; i++) {
+        VkExecTarget k = {.image = now, .level = moved[i].level, .base_layer = moved[i].layer};
+        TargetFrames *set = tfr_set(&k), *to = set;
+        for (int w = 1; w < TFR_WAYS; w++)
+            if (set[w].last < to->last) to = &set[w];
+        *to = moved[i];
+    }
+    plat_mutex_unlock(&tfr_lock);
+}
+
 // --probe-vkexec: a new target noted into a full set takes the way rendered longest ago, and the set after it keeps
 // its entries. The ways are stamped so that a search stepping from the way it picked last would leave the set. 1 when
 // it holds; the two sets are cleared afterwards.

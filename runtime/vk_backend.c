@@ -110,7 +110,8 @@ static void present_image(const tex_t *t, const int crop[4], uint64_t at_ns, uin
     vk_mem_census(frame);
     if (vk_dump_armed) vk_dump_present(frame);
     __atomic_store_n(&gfx_counters.validation_errors, (uint64_t)vk_validation_errors_total(), __ATOMIC_RELAXED);
-    const VkTexImage *img = vk_texture_get(t);
+    // pinned: the present thread blits img->image later, outside the texture lock (vk_texture.c compaction)
+    const VkTexImage *img = vk_texture_get_pinned(t);
     if (!img || !(img->aspect & VK_IMAGE_ASPECT_COLOR_BIT)) {
         if (plat_inc32(&n_skipped) <= 8)
             rt_log("vk: present of texture %p (format %#x) skipped: no colour image", (const void *)t, t ? t->d.format : 0);

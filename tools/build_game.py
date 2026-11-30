@@ -39,7 +39,8 @@ objects Ninja just rebuilt (new mtime). A mismatch deletes the object, Ninja rec
 summary line. A fork checks the hardlinked generated objects against build/<version>/obj/objects.sha256 (read-only; a
 bad shared object stops the fork and asks for a main build run, which recompiles it and breaks the shared inode).
 
-Compile jobs share a memory budget (MEM_BUDGET, default the smaller of 50 GiB and 80% of RAM) at JOB_MEM per job, so a
+Compile jobs share a memory budget (MEM_BUDGET, default the smaller of 50 GiB, 80% of total RAM and 80% of available
+memory, including containing-job headroom when known) at JOB_MEM per job, so a
 big machine does not run out of memory on the largest chunks. Each phase reports its wall time and the peak memory
 of its processes (Windows job object accounting: committed private bytes).
 
@@ -70,6 +71,7 @@ import urllib.request
 from pathlib import Path
 
 import check_isa
+import hostmem
 import romfs_index
 from build_shaders import stale as stale_shaders
 from check_content import GENERATED_MARKER
@@ -204,6 +206,14 @@ GiB = 1 << 30
 # (295k-entry tables). 768 MiB leaves headroom for the largest file.
 JOB_MEM = 768 << 20
 MEM_BUDGET = 50 * GiB  # total for all compile jobs
+
+
+def compile_budget(total, available):
+    """Leave room for Windows and other apps, and respect a containing job's remaining commit budget."""
+    budget = min(MEM_BUDGET, int(total * 0.8))
+    if available is not None:
+        budget = min(budget, max(0, int(available * 0.8)))
+    return budget
 
 
 def below_root(p):
@@ -921,7 +931,7 @@ def main():
     mods = {} if args.make_runtime_lib else {m: chunk_files(gen, m) for m in linked}
 
     cpus = os.cpu_count() or 1
-    budget = min(MEM_BUDGET, int(total_ram() * 0.8))
+    budget = compile_budget(total_ram(), hostmem.available_ram())
     jobs = args.jobs or max(1, min(cpus, budget // JOB_MEM))
     missing = [n for n in names if n not in hashes]
     if missing:

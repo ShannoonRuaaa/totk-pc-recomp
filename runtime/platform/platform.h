@@ -432,6 +432,8 @@ void plat_cpu_load(PlatLoad *l, float *total_pct, float *proc_pct, float *temp_c
 void plat_gpu_load(PlatLoad *l, float *load_pct, float *vram_used_mb);
 // Physical memory in MB: in use and installed on the machine, and this process's working set.
 void plat_mem_info(float *used_mb, float *total_mb, float *proc_mb);
+// Restore an inherited launch policy. Returns applied MiB, 0 when disabled/unsupported, -1 on failure.
+int plat_resident_budget(void);
 // Commit charge in MB: this process's private bytes, the system's commit in use and its limit (RAM plus page files).
 // An allocation fails when the system's reaches the limit, however much physical memory is free. -1 when unknown.
 void plat_commit_info(double *proc_mb, double *used_mb, double *limit_mb);

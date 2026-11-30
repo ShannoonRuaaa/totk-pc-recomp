@@ -359,6 +359,33 @@ static int test_import(pool_t *pool) {
     copy_wait(sp.buffer, sp.offset, sb, 0, 0x4000);
     vmaInvalidateAllocation(c->vma, sa, 0, VK_WHOLE_SIZE);
     GCHECK(!memcmp(s, m + 0x30000, 0x4000), "GPU read of CPU-written heap differs");
+
+    // A particle buffer remains GPU-pending while the CPU fills unused records. A CPU word copied before the
+    // submit must reach the GPU, and a different CPU word written before fence notification must survive write-back.
+    uint32_t *words = (uint32_t *)(m + 0x38000);
+    words[0] = 1, words[1] = 2, words[2] = 3, words[3] = 4;
+    vk_mem_resolve(a + 0x38000, 16, &sp);
+    vk_mem_shadow_sync(0);
+    vk_mem_gpu_pending(a + 0x38000, 16);
+    words[0] = 10;
+    vk_mem_resolve(a + 0x38000, 16, &sp);
+    vk_mem_shadow_sync(0);
+    uint32_t gpu_words[2] = {20, 30};
+    memcpy(s, gpu_words, sizeof gpu_words);
+    vmaFlushAllocation(c->vma, sa, 0, VK_WHOLE_SIZE);
+    copy_wait(sb, 0, sp.buffer, sp.offset + 4, sizeof gpu_words);
+    words[3] = 40;
+    vk_gpu_written(a + 0x38000, 16);
+    GCHECK(words[0] == 10 && words[1] == 20 && words[2] == 30 && words[3] == 40,
+           "CPU/GPU words in one pending range: %u %u %u %u (expected 10 20 30 40)",
+           words[0], words[1], words[2], words[3]);
+    vk_mem_resolve(a + 0x38000, 16, &sp);
+    vk_mem_shadow_sync(0);
+    copy_wait(sp.buffer, sp.offset, sb, 0, 16);
+    vmaInvalidateAllocation(c->vma, sa, 0, VK_WHOLE_SIZE);
+    GCHECK(!memcmp(s, words, 16), "GPU read after pending word merge differs");
+    printf("probe-vkmem: CPU and GPU writes to separate words of one pending range survive both directions\n");
+    g_gpu_checks += 2;
     vmaDestroyBuffer(c->vma, sb, sa);
 
     // generations: written after `since` -> 1, then 0, explicit host write -> 1

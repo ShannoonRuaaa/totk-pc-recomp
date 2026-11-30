@@ -135,6 +135,7 @@ int vk_contact_plan(const VkExec *ex, int pass, VkExecJob *j) {
         if (is_gbuffer(ex, &scene, &depth)) {
             C.pending = 0;
             C.scene = *scene, C.depth = *depth;
+            vk_texture_pin(scene->img), vk_texture_pin(depth->img);   // compared by handle later: never moved
             return 0;
         }
         if (is_composite(ex)) {

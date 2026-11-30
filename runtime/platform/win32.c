@@ -17,6 +17,7 @@
 #include <wctype.h>
 
 #include "platform.h"
+#include "win32_budget.h"
 
 // Hybrid laptops: the drivers read these exports of the executable when it starts and run it on the dedicated GPU.
 // NVIDIA Optimus can otherwise hide its GPU from a program it put on the integrated one, whatever the Windows and NVIDIA
@@ -721,10 +722,12 @@ uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t m
 
 static int (*fault_hook)(uint64_t addr);
 
-// A write access violation (ExceptionInformation[0] == 1) goes to the hook; registered first, before the crash handler.
+// A read or write access violation (ExceptionInformation[0] 0 or 1) goes to the hook; registered first, before the
+// crash handler. Writes thaw frozen regions; reads and writes both commit heap pages on first use (memory.c,
+// heap_fault).
 static LONG CALLBACK fault_veh(EXCEPTION_POINTERS *ep) {
     const EXCEPTION_RECORD *er = ep->ExceptionRecord;
-    if (er->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || er->NumberParameters < 2 || er->ExceptionInformation[0] != 1)
+    if (er->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || er->NumberParameters < 2 || er->ExceptionInformation[0] > 1)
         return EXCEPTION_CONTINUE_SEARCH;
     return fault_hook((uint64_t)er->ExceptionInformation[1]) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
 }
@@ -1761,6 +1764,10 @@ void plat_gpu_load(PlatLoad *l, float *load_pct, float *vram_used_mb) {
     free(it);
 }
 
+int plat_resident_budget(void) {
+    return win32_apply_resident_budget(GetCurrentProcess(), L"TOTK_GAME_RESIDENT_MIB");
+}
+
 void plat_mem_info(float *used_mb, float *total_mb, float *proc_mb) {
     *used_mb = *total_mb = *proc_mb = -1;
     MEMORYSTATUSEX ms = {.dwLength = sizeof ms};
@@ -1825,8 +1832,16 @@ PlatChild *plat_child_start(const char *exe, const char *arg, uint32_t *err) {
     STARTUPINFOW si = {.cb = sizeof si, .dwFlags = STARTF_USESTDHANDLES, .hStdInput = in_r, .hStdOutput = out_w,
                        .hStdError = nul != INVALID_HANDLE_VALUE ? nul : out_w};
     PROCESS_INFORMATION pi;
-    BOOL ok = CreateProcessW(NULL, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
-    DWORD e = GetLastError();
+    BOOL ok = CreateProcessW(NULL, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED, NULL, NULL, &si, &pi);
+    DWORD e = ok ? ERROR_SUCCESS : GetLastError();
+    if (ok && (win32_apply_resident_budget(pi.hProcess, L"TOTK_WORKER_RESIDENT_MIB") < 0 ||
+               ResumeThread(pi.hThread) == (DWORD)-1)) {
+        e = GetLastError();
+        TerminateProcess(pi.hProcess, 2);
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        CloseHandle(pi.hThread), CloseHandle(pi.hProcess);
+        ok = FALSE;
+    }
     CloseHandle(in_r);
     CloseHandle(out_w);
     if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);

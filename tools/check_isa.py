@@ -42,9 +42,8 @@ DISPATCHED = {
 
 def find_objdump(hint=None):
     """llvm-objdump next to the compiler in use, else on PATH, else GNU objdump; None when there is none."""
-    for p in ([Path(hint)] if hint else []):
-        if p.is_file():
-            return str(p)
+    if hint:   # an explicit --objdump that is missing is an error, not a reason to fall back to another tool
+        return str(Path(hint)) if Path(hint).is_file() else None
     for name in ('llvm-objdump', 'objdump'):
         found = shutil.which(name)
         if found:
@@ -89,7 +88,10 @@ def scan_one(path, objdump):
         if m:
             func = m.group(1)
             continue
-        if not line[:1].isspace():
+        # An instruction line starts with its address. In an object the address is short and indented; in a linked
+        # .exe or .dll it is 9+ hex digits at the start of the line, so testing for leading whitespace alone skipped
+        # every instruction of a linked image and reported it clean.
+        if not re.match(r'^\s*[0-9a-f]+:', line):
             continue
         mn = mnemonic(line)
         if mn and func not in DISPATCHED and is_non_v2(line, mn):

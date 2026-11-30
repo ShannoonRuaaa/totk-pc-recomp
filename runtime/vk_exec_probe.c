@@ -524,13 +524,19 @@ static int test_batches(const GfxBackend *b, prog_t *prog, const pool_t *pool, t
     int stale;
     vk_exec_draw_counts(&batches, &stale, &journal);
     long errors = vk_validation_errors_total() - errors0;
+    rt_log("probe-vkexec: descriptor batch coverage: %llu batched allocations, %llu journal events, %d submissions",
+           (unsigned long long)(batches - batches0), (unsigned long long)(journal - journal0), SB_SUBMITS);
     CHECK(!errors && stale == stale0, "%ld validation errors and %d doubly owned descriptor pool lines (vk_exec: ...) over %d "
           "submissions of batched sets", errors, stale - stale0, SB_SUBMITS);
-    // Each submission that drew made a CbRes and took at least one pool, and the pools of the earlier ones were reset.
-    CHECK(journal - journal0 >= 2 * SB_SUBMITS, "the descriptor pool journal took %llu events over %d submissions",
-          (unsigned long long)(journal - journal0), SB_SUBMITS);
     sb_batches = (int)(batches - batches0), sb_validated = vk_ctx()->validation != 0;
     sb_skipped = !sb_batches;
+    // Push-only layouts still make a CbRes but do not take a descriptor pool. Report that path as skipped below,
+    // rather than requiring pool events when the batched-set allocator was never exercised.
+    CHECK(journal - journal0 >= SB_SUBMITS, "the command resource journal took %llu events over %d submissions",
+          (unsigned long long)(journal - journal0), SB_SUBMITS);
+    CHECK(sb_skipped || journal - journal0 >= 2 * SB_SUBMITS,
+          "the descriptor pool journal took %llu events over %d batched-set submissions",
+          (unsigned long long)(journal - journal0), SB_SUBMITS);
     CHECK(sb_skipped || sb_parts >= SB_SUBMITS, "%d parts over %d submissions: the replay did not split", sb_parts, SB_SUBMITS);
     return 0;
 }

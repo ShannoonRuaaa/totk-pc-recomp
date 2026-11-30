@@ -209,5 +209,8 @@
  "lang.ru": "Russian",
  "lang.ko": "Korean",
  "lang.zh-Hans": "Chinese (Simplified)",
- "lang.zh-Hant": "Chinese (Traditional)"
+ "lang.zh-Hant": "Chinese (Traditional)",
+ "ui.graphics_drivers": "Update graphics driver",
+ "check.gpu_extensions": "The graphics driver does not report the features this build needs. Update your graphics driver, then try setup again.",
+ "ui.launch_failed": "The game could not start: {detail}"
 }

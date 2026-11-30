@@ -10,7 +10,7 @@
 #include "gfx.h"       // GfxShader, GfxShaderRes, GfxShaderAnswers (pipelines block)
 
 // Required (device choice fails without them): Vulkan 1.3; VK_KHR_swapchain, VK_KHR_push_descriptor,
-// VK_EXT_depth_clip_control, VK_EXT_external_memory_host; features timelineSemaphore, dynamicRendering,
+// VK_EXT_depth_clip_control; features timelineSemaphore, dynamicRendering,
 // synchronization2, shaderStorageImageWriteWithoutFormat, depthClipControl, shaderInt64, samplerAnisotropy,
 // independentBlend, geometryShader, textureCompressionBC.
 // Optional (flag set in VkCtx when enabled): the has_* members.
@@ -44,6 +44,7 @@ typedef struct VkCtx {
     // (attachable images get feedback usage, a by-region barrier inside the pass); else (or TOTK_FEEDBACK=restart)
     // VK_FEEDBACK_RESTART (the pass ends and restarts behind the full barrier).
     int feedback;                           // VK_FEEDBACK_*
+    int has_external_memory_host;           // optional; absent uses shadow storage for CPU-visible pools
     uint32_t min_imported_host_alignment;   // VK_EXT_external_memory_host
     VkDeviceSize vma_block;                 // VMA's block size for heaps over 1 GiB (TOTK_VMA_BLOCK_MIB, vk_device.c)
     int device_index;                       // index in vkEnumeratePhysicalDevices
@@ -309,7 +310,7 @@ int vk_mem_flush_add_probe(void);        // --probe-vkexec: the flush range list
 uint64_t vk_mem_mirror_uploaded(void);   // --probe-vkexec: bytes copied into mirrors since the last summary line
 int vk_mem_mirror_probe(uint64_t addr);   // --probe-vkexec: the pool at addr gets its mirror as on a first buffer use;
                                           // 1 when it has one
-void vk_mem_class_log(const VkPhysicalDeviceProperties *p, const VkPhysicalDeviceMemoryProperties *m);   // once
+void vk_mem_class_log(const VkPhysicalDeviceProperties *p, const VkPhysicalDeviceMemoryProperties *m, int host_import);   // once
 int vk_mem_class_of(uint64_t addr);               // VK_MCLS_* of the pool at addr (NONE when unbacked)
 void vk_mem_census(uint64_t frame);               // at each present: pool census and traffic, logged at frame 1800 and,
                                                   // with TOTK_TRACE=perf, every 1800 frames
@@ -330,6 +331,7 @@ void vk_headroom_start(void);
 void vk_headroom_stop(void);   // before vmaDestroyAllocator
 // The texture pool (vk_memory.c vk_texture_image) gets its next block ahead too; pool NULL frees the anchor in it.
 void vk_headroom_pool(VmaPool pool, uint32_t type, VkDeviceSize block);
+VkDeviceMemory vk_headroom_pool_anchor(void);   // the texture pool block its anchor holds, or VK_NULL_HANDLE
 void vk_headroom_release(void);   // after a failed allocation: frees the spare blocks and keeps none for a while;
                                  // any thread that holds no VMA lock (takes only the headroom lock)
 int vk_mem_resolve(uint64_t addr, uint64_t size, VkMemSpan *out);   // 1 when all of [addr, addr+size) is backed
@@ -369,6 +371,17 @@ void vk_defer_free(void *p);
 VkResult vk_scratch_buffer(VkDeviceSize size, VkBuffer *buf, VmaAllocation *alloc);
 // A game texture's image with memory of its own: the texture pool, or a dedicated allocation (vk_memory.c).
 VkResult vk_texture_image(const VkImageCreateInfo *ci, VkImage *img, VmaAllocation *alloc);
+int vk_texture_image_pooled(void);   // the last vk_texture_image on this thread put its image into the texture pool
+// Texture-pool compaction (vk_texture.c vk_texture_compact_step): the pool's block size and use; an image in its
+// existing blocks only.
+int vk_tex_pool_stats(VkDeviceSize *block, VkDeviceSize *block_bytes, VkDeviceSize *alloc_bytes);
+VkResult vk_tex_pool_image(const VkImageCreateInfo *ci, VkImage *img, VmaAllocation *alloc);
+// vk_sync.c vk_sync_submit, sub_lock held, before the submission resolves anything: moves textures out of the
+// texture pool's emptiest blocks (TOTK_TEX_COMPACT). vk_texture_compact_log: its counts, with TOTK_TRACE=perf.
+void vk_texture_compact_step(void);
+void vk_texture_compact_log(uint64_t frame);
+void vk_exec_tfr_moved(VkImage old, VkImage now);   // vk_exec.c: the target history follows a moved image
+int vk_vma_dump_on(void);   // TOTK_VMA_DUMP is set: texture allocations get names for the VMA map (vk_memory.c vram_pools_log)
 // Staging and scratch bytes the open upload batch holds until it completes. Large texture loads submit the batch early
 // (vk_texture.c UPLOAD_HELD_MAX) so the GPU starts on it and its buffers come back before the pools need new blocks.
 VkDeviceSize vk_upload_held(void);
@@ -468,6 +481,10 @@ typedef struct {
 void vk_hdr_present_source(const VkTexImage *win, VkImage *image, VkFormat *format);
 void vk_hdr_image_gone(VkImage image);
 const VkTexImage *vk_texture_get(const tex_t *t);   // created and made current; NULL for BUFFER or unmapped formats
+// vk_texture_get, and the image never moves afterwards: for a handle used after the texture lock is released
+// outside sub_lock (the present).
+const VkTexImage *vk_texture_get_pinned(const tex_t *t);
+void vk_texture_pin(const VkTexImage *img);   // the image never moves (callers record under sub_lock); NULL ignored
 const VkTexImage *vk_texture_revive(const tex_t *t, uint32_t pos);  // the entry vk_texture_get would return if it exists, made live at op pos
 // A texture slot; a slot whose texture was finalized follows the live texture at the same storage (hle_nvn.c).
 const VkTexImage *vk_texture_by_id(int id, view_t *view, int *has_view);
@@ -488,6 +505,7 @@ VkSampler vk_sampler_by_id_locked(int id);
 // for an empty slot.
 VkSampler vk_sampler_point_by_id_locked(int id);
 uint32_t vk_texture_slots_gen(void);
+uint32_t vk_texture_own_slot_bumps(void);   // slots_gen bumps this thread made (TOTK_TEX_MEMO=check)
 // What vk_texture_by_id(id) returns can change only when this does: the slot is registered again, or a texture entry at
 // its storage address is created, dropped, released or taken back into use. Unlocked; read it before the lookup it
 // guards (a lookup may create an entry). 0 when the slot was never registered: nothing is kept under 0.

@@ -108,10 +108,13 @@ static void thaw_range_locked(uint64_t a, uint64_t n, int why) {
     for (uint64_t r = r0; r <= r1; r++) thaw_locked(r, why);
 }
 
+static void heap_commit_range(uint64_t a, uint64_t n);
+
 void mem_thaw(uint64_t a, uint64_t n) {
     plat_mutex_lock(&frz_lock);   // also when nothing is frozen: the hold keeps a read's buffer writable
     thaw_range_locked(a, n, 2);
     plat_mutex_unlock(&frz_lock);
+    heap_commit_range(a, n);
 }
 
 // frz_lock held exclusively. Makes the committed pages of region r read-only when every one of them is read-write;
@@ -200,6 +203,68 @@ static void commit(uint64_t a, uint64_t n, const char *what) {
         rt_fatal("memory: commit %s %#llx+%#llx failed", what, (unsigned long long)a, (unsigned long long)n);
 }
 
+// ---- heap pages committed on first use (Windows)
+// SetHeapSize asks for the game's whole heap at once (1.4.3: about 2.1 GiB at boot), and Windows charges every
+// committed page against the system's commit limit, backed by RAM or the page file, whether the game touches it or not.
+// In a sky-island scene it had touched about half. With TOTK_HEAP_LAZY (default on under Windows) the part SetHeapSize
+// adds stays reserved: the first read or write of a page faults, and heap_fault commits its 64 KiB chunk and retries.
+// Freshly committed pages read as zero, as the Switch's heap does. Access by the kernel or the GPU driver does not
+// fault: a file read into the heap, a save written from it and a Vulkan import of it would fail on a reserved page. All
+// of them call mem_thaw first, so mem_thaw commits the reserved heap pages of its range too (heap_commit_range).
+// Linux backs mprotect'ed pages on first use by itself and keeps committing eagerly.
+#define LAZY_CHUNK 0x10000ull
+static int heap_lazy;
+// Heap bytes committed so far (lazy mode). Two threads committing the same reserved run at once both count it, so this
+// can read a little high; mem_heap_uncommitted then reads a little low, the safe side for vk_mem_host_room.
+static volatile uint64_t heap_committed;
+static volatile int64_t lazy_faults, lazy_ns;
+
+static void heap_commit_reserved(uint64_t lo, uint64_t hi, const char *what) {
+    for (uint64_t x = lo, y; x < hi; x = y)
+        if (plat_mem_state(x, hi, &y) == PLAT_MEM_RESERVED) {
+            commit(x, y - x, what);
+            __atomic_add_fetch(&heap_committed, y - x, __ATOMIC_RELAXED);
+        }
+}
+
+static void heap_commit_range(uint64_t a, uint64_t n) {
+    if (!heap_lazy || !n) return;
+    uint64_t base = L.heap.base, top = base + __atomic_load_n(&heap_size, __ATOMIC_ACQUIRE);
+    uint64_t lo = a > base ? a : base, hi = a + n < a || a + n > top ? top : a + n;
+    if (lo >= hi) return;
+    heap_commit_reserved(lo & ~(PAGE - 1), align_up(hi, PAGE), "heap pages for a file, save or import");
+}
+
+// The platform's fault hook, ahead of thaw_fault: 1 retries the access.
+static int heap_fault(uint64_t a) {
+    if (!heap_lazy) return 0;
+    uint64_t base = L.heap.base, size = __atomic_load_n(&heap_size, __ATOMIC_ACQUIRE), end;
+    if (a < base || a - base >= size) return 0;
+    int st = plat_mem_state(a & ~(PAGE - 1), (a & ~(PAGE - 1)) + PAGE, &end);
+    if (st == PLAT_PROT_RW) return 1;                // another thread committed it meanwhile
+    if (st != PLAT_MEM_RESERVED) return 0;           // a frozen page: thaw_fault's
+    uint64_t t0 = plat_now_ns();
+    uint64_t lo = base + ((a - base) & ~(LAZY_CHUNK - 1)), hi = lo + LAZY_CHUNK;   // the heap is 2 MiB aligned
+    heap_commit_reserved(lo, hi < base + size ? hi : base + size, "heap on first use");
+    int64_t ns = (int64_t)__atomic_add_fetch(&lazy_ns, (int64_t)(plat_now_ns() - t0), __ATOMIC_RELAXED);
+    int64_t n = (int64_t)plat_inc64(&lazy_faults);
+    if (!(n & 8191))   // every 512 MiB of 64 KiB chunks: how often first use faults and what it costs
+        rt_log("memory: heap committed on first use: %lld faults, %.1f ms in all (%.1f us each); heap %llu of %llu MiB "
+               "committed", (long long)n, (double)ns / 1e6, (double)ns / 1e3 / (double)n,
+               (unsigned long long)(__atomic_load_n(&heap_committed, __ATOMIC_RELAXED) >> 20),
+               (unsigned long long)(size >> 20));
+    return 1;
+}
+
+uint64_t mem_heap_uncommitted(void) {
+    if (!heap_lazy) return 0;
+    uint64_t size = __atomic_load_n(&heap_size, __ATOMIC_ACQUIRE), done = __atomic_load_n(&heap_committed, __ATOMIC_RELAXED);
+    return size > done ? size - done : 0;
+}
+
+static int thaw_fault(uint64_t a);
+static int mem_fault(uint64_t a) { return heap_fault(a) || thaw_fault(a); }
+
 static void decommit(uint64_t a, uint64_t n, const char *what) {
     plat_mutex_lock(&frz_lock);
     thaw_range_locked(a, n, 3);
@@ -253,12 +318,16 @@ void mem_init(void) {
         if (reserve_at(at, ALIAS_SIZE, 1)) alias = at;
     if (!alias) reexec_or_fail("a 64 GiB alias region below 2^39");
 
-    plat_mem_fault_hook(thaw_fault);   // before the crash handler
+    plat_mem_fault_hook(mem_fault);   // before the crash handler
     alias_pages = calloc(ALIAS_PAGES, 1);
     if (!alias_pages) rt_fatal("memory: cannot allocate the alias page map");
     // totk.ini is read here, once the address space is claimed and before the first setting: the pool size below
     // depends on TOTK_APP_POOL and on the resolution settings (resolution.c decides them once, on this first call).
     cfg_init();
+#ifdef _WIN32
+    const char *lazy = cfg_get("TOTK_HEAP_LAZY");
+    heap_lazy = !lazy || atoi(lazy) != 0;
+#endif
     const char *pool = cfg_get("TOTK_APP_POOL");
     L = (RtGuestLayout){
         .aslr = {low, RT_ADDRESS_LIMIT - low},
@@ -306,8 +375,9 @@ uint32_t mem_set_heap_size(uint64_t size, uint64_t *addr) {
         plat_mutex_unlock(&lock);
         return R_INVALID_STATE;
     }
-    if (size > heap_size) commit(L.heap.base + heap_size, size - heap_size, "heap");
+    if (size > heap_size && !heap_lazy) commit(L.heap.base + heap_size, size - heap_size, "heap");   // else heap_fault
     if (size < heap_size) decommit(L.heap.base + size, heap_size - size, "heap");
+    if (heap_lazy && heap_committed > size) heap_committed = size;   // the decommitted part was at most this much
     heap_size = size;
     plat_mutex_unlock(&lock);
     if (addr) *addr = L.heap.base;

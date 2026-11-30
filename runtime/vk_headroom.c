@@ -156,6 +156,23 @@ void vk_headroom_pool(VmaPool pool, uint32_t type, VkDeviceSize block) {
     plat_mutex_unlock(&H.lock);
 }
 
+// The block of the texture pool's anchor (half a block kept ahead, top_up), or VK_NULL_HANDLE: vk_texture.c cp_census
+// never picks it to empty, since the anchor holds it. H.lock keeps the anchor in place while it is read; the caller may
+// hold the texture lock (oom_release takes H.lock under it too).
+VkDeviceMemory vk_headroom_pool_anchor(void) {
+    VkDeviceMemory m = VK_NULL_HANDLE;
+    if (!H.started) return m;
+    plat_mutex_lock(&H.lock);
+    const VkCtx *c = H.stop ? NULL : vk_ctx();
+    if (c && H.pool_anchor) {
+        VmaAllocationInfo ai;
+        vmaGetAllocationInfo(c->vma, H.pool_anchor, &ai);
+        m = ai.deviceMemory;
+    }
+    plat_mutex_unlock(&H.lock);
+    return m;
+}
+
 // After a failed allocation: the spare blocks go at once (an empty VMA block takes the next allocation of its type or
 // is given back), and none is kept for HR_HOLD_MS. H.lock is held only around VMA calls, so the caller may hold any lock
 // of ours, just no VMA lock.

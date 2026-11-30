@@ -111,6 +111,8 @@ class Layout:
                 self.xlate, *self.dlls, *(f(v) for v in SUPPORTED for f in (self.patches, self.expected))]
         if self.shader_list:
             need.append(self.shader_list)
+        if WIN and not self.dev:
+            need.append(self.root / 'bin' / 'totk_memory_launcher.exe')
         if self.sysroot:
             need.append(self.sysroot)
         return [str(p) for p in need if not p.exists()]

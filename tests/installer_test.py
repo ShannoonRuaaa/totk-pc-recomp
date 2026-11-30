@@ -498,6 +498,9 @@ class CleanupTest(unittest.TestCase):
                                    temp=temp, lang='en-US', state={},
                                    layout=SimpleNamespace(ini_example=ROOT / 'totk.ini.example', dev=False,
                                                           python=base / 'python' / 'python.exe', root=base / 'release'))
+        # A complete Windows release now includes the Play helper installed by Cleanup.
+        (base / 'release' / 'bin').mkdir(parents=True)
+        (base / 'release' / 'bin' / 'totk_memory_launcher.exe').write_bytes(b'fixture helper')
         self.saved = steps.expected_update
         steps.expected_update = lambda ctx: self.expected
 

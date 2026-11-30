@@ -204,12 +204,13 @@ int input_map_set_key(InputMap *m, int action, int slot, int key) {
                 if (m->keys[i].action == lost && m->keys[i].key != key) other[c++] = m->keys[i].key;
             keys_put(m, lost, other, c);
         }
-        int w = 0;   // the key once in this action's list too
-        for (int i = 0; i < n; i++)
-            if (list[i] != key) list[w++] = list[i];
-        n = w;
+        // Replace the original cell before removing another copy: removing it first shifts the cell's index.
         if (slot < n) list[slot] = (uint8_t)key;
-        else if (n < INPUT_BINDING_MAX) list[n++] = (uint8_t)key;
+        else if (n < INPUT_BINDING_MAX) slot = n, list[n++] = (uint8_t)key;
+        int w = 0;
+        for (int i = 0; i < n; i++)
+            if (i == slot || list[i] != key) list[w++] = list[i];
+        n = w;
     } else if (slot < n) {
         memmove(list + slot, list + slot + 1, (size_t)(n - slot - 1));
         n--;

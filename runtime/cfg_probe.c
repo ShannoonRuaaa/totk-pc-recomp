@@ -506,6 +506,17 @@ int probe_cfg(void) {
     uint8_t ks[8];
     CHECK(input_map_keys_of(&mp, B_ZL, ks, 8) == 1 && ks[0] == KEY_MOUSE_R, "edit: ZL keeps its first key only");
     mp = input_map;
+    CHECK(input_map_set_key(&mp, B_Y, 0, KEY_MOUSE_L) == -1 &&
+              input_map_keys_of(&mp, B_Y, ks, 8) == 2 && ks[0] == KEY_MOUSE_L && ks[1] == KEY_T,
+          "edit: recapturing the primary key preserves the alternate");
+    CHECK(input_map_set_key(&mp, B_Y, 1, KEY_MOUSE_L) == -1 &&
+              input_map_keys_of(&mp, B_Y, ks, 8) == 1 && ks[0] == KEY_MOUSE_L,
+          "edit: replacing the alternate with the primary removes the old alternate");
+    mp = input_map;
+    CHECK(input_map_set_key(&mp, B_Y, 0, KEY_T) == -1 &&
+              input_map_keys_of(&mp, B_Y, ks, 8) == 1 && ks[0] == KEY_T,
+          "edit: replacing the primary with the alternate keeps one copy");
+    mp = input_map;
     CHECK(input_map_set_pad(&mp, B_X, PAD_LAYOUT_XBOX, PAD_SOUTH) == B_A, "edit: south swaps X with A (Xbox layout)");
     uint8_t ps[8];
     CHECK(input_map_pads_of(&mp, B_A, PAD_LAYOUT_XBOX, ps, 8) == 1 && ps[0] == PAD_WEST, "edit: A takes X's west button");

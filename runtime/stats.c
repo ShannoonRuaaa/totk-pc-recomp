@@ -985,14 +985,20 @@ static void ach_load(void) {
     free(t);
 }
 
-static void ach_save(void) {
+// Owned by the stats thread. Retry failed writes after 30 enabled seconds, even without a fresh sample.
+// A new unlock always writes immediately and includes any earlier unsaved unlocks.
+static void ach_save(int changed) {
+    static int retry;
+    if (!changed && (!retry || --retry)) return;
+    retry = 30000 / LIVE_MS;
     char *out = malloc(64u * STATS_ACH_MAX + other_n);
     if (!out) return;
     size_t at = 0;
     if (other_n) memcpy(out, other_unlocks, other_n), at = other_n;
     for (int i = 0; i < nachs; i++)
         if (unlocked[i]) at += (size_t)snprintf(out + at, 64, "%s %llu\n", achs[i].id, (unsigned long long)unlocked[i]);
-    if (!plat_file_write_atomic(ach_path, out, at)) rt_log("stats: cannot write %s", ach_path);
+    if (plat_file_write_atomic(ach_path, out, at)) retry = 0;
+    else rt_log("stats: cannot write %s", ach_path);
     free(out);
 }
 
@@ -1065,6 +1071,7 @@ static void stats_main(void *arg) {
             streaks_reset();
             continue;
         }
+        ach_save(0);
         int saved = plat_xchg32(&pending, 0);
         if (!ready) {
             if (!saved) continue;
@@ -1093,7 +1100,7 @@ static void stats_main(void *arg) {
         view = s;
         int changed = ach_update(!is_live);
         plat_mutex_unlock(&lock);
-        if (changed) ach_save();
+        if (changed) ach_save(1);
         if (!is_live || s.kills != kills || s.items != items || s.weapons != weapons)
             rt_log("stats: %s: %u monsters defeated (%u of %u kinds), weapons %u/%u, armor %u/%u, sets %u/%u, "
                    "materials %u/%u, compendium %u/%u, meals %u/%u, elixirs %u/%u, roasted/frozen %u/%u, %u hearts, "

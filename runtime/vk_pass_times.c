@@ -76,7 +76,10 @@ void vk_pass_times_init(VkCtx *c) {
     const char *e = cfg_get("TOTK_PASS_TIMES");
     if (!e || !*e) return;
     double lo, hi;
-    if (e[0] != 'w' || sscanf(e + 1, "%lf-%lf", &lo, &hi) != 2 || lo < 0 || lo >= hi) {
+    char extra;
+    // Check the range before converting to signed microseconds. Both endpoints can round to the same tick.
+    if (e[0] != 'w' || sscanf(e + 1, "%lf-%lf %c", &lo, &hi, &extra) != 2 ||
+        !(lo >= 0 && lo < hi && hi * 1e6 < 0x1p63) || (int64_t)(lo * 1e6) == (int64_t)(hi * 1e6)) {
         rt_log("vk: TOTK_PASS_TIMES=%s is not w<first>-<last> in world seconds; pass times off", e);
         return;
     }
@@ -256,10 +259,14 @@ static void read_done(void *arg) {
     }
     while (rd && rd <= top && read_id[rd & (SNAPS - 1)] == rd) rd++;
     if (in && f_hi > f_lo && f_hi - f_lo > f_sum) gap_ns += f_hi - f_lo - f_sum;
-    if (!reported && win_open && w >= win_hi_us) {
+    // The clock can step over the entire window between two completion callbacks.
+    if (!reported && w >= win_hi_us) {
         reported = 1;
         __atomic_store_n(&vk_pass_times_on, 0, __ATOMIC_RELEASE);
-        report();
+        if (win_open)
+            report();
+        else
+            rt_log("vk: pass times off: no GPU completions in the requested world time window");
     }
 }
 

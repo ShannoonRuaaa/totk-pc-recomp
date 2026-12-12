@@ -863,8 +863,9 @@ static void gi_buffers(VkCommandBuffer cb, RtaoFrame *frame) {
     VkCtx *c = vk_ctx();
     RtBuffer *gi[] = {&frame->bounce, &frame->bounce_history, &frame->bounce_resolved};
     unsigned want = game_rtao.temporal ? 3 : 1;
+    VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     for (unsigned k = 0; k < want; k++) {
-        if (rt_buffer(c, gi[k], 4 * frame->occlusion_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0) != VK_SUCCESS) {
+        if (rt_buffer(c, gi[k], 4 * frame->occlusion_bytes, usage, 0) != VK_SUCCESS) {
             gi_buffers_free(c, frame);
             return;
         }

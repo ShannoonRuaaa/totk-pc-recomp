@@ -2162,6 +2162,22 @@ extern "C" void menu_toast(int text, int ms) {
     g_toast_text.store(text, std::memory_order_release);
 }
 
+// The overlay owns the current message. Pause its display while the menu or a quick-save toast is up.
+static char achievement_text[384];
+static float achievement_left;
+
+static bool achievement_live(void) {
+    if (achievement_left > 0) return true;
+    StatsView s;
+    int i = stats_take_notice(&s);
+    if (i < 0 || !cfg_bool("TOTK_ACHIEVEMENTS")) return false;
+    char title[256];
+    ach_title(&s, &s.ach[i], title, sizeof title);
+    snprintf(achievement_text, sizeof achievement_text, "%s  %s", menu_text(UI_ACH_UNLOCKED), title);
+    achievement_left = 4;
+    return true;
+}
+
 static bool toast_live(void) {
     return g_toast_text.load(std::memory_order_acquire) >= 0 &&
            plat_now_ns() < g_toast_until.load(std::memory_order_relaxed);
@@ -2170,10 +2186,22 @@ static bool toast_live(void) {
 static void toast_draw(const MenuTarget *t, float scale) {
     int id = g_toast_text.load(std::memory_order_acquire);
     uint64_t now = plat_now_ns(), until = g_toast_until.load(std::memory_order_relaxed);
-    if (id < 0 || id >= UI_TEXT_COUNT || now >= until) return;
-    double left_ms = (until - now) / 1e6;
+    const char *text;
+    double left_ms;
+    if (id >= 0 && id < UI_TEXT_COUNT && now < until) {
+        text = ui_text((UiTextId)id);
+        left_ms = (until - now) / 1e6;
+    } else {
+        if (achievement_left <= 0 || g_open.load(std::memory_order_relaxed)) return;
+        if (!cfg_bool("TOTK_ACHIEVEMENTS")) {
+            achievement_left = 0;
+            return;
+        }
+        text = achievement_text;
+        left_ms = achievement_left * 1000;
+        achievement_left -= fminf(ImGui::GetIO().DeltaTime, 0.1f);
+    }
     float a = left_ms < 500 ? (float)(left_ms / 500) : 1.0f;
-    const char *text = ui_text((UiTextId)id);
     ImDrawList *dl = ImGui::GetForegroundDrawList();
     ImFont *font = ImGui::GetFont();
     float size = ImGui::GetFontSize() * 1.25f, pad = 10 * scale;
@@ -2203,7 +2231,7 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
             if (const char *row = cfg_get("TOTK_MENU_TEST_FOCUS")) opt_focus_key(row);
             set_open(1);
             open = true;
-        } else if (!g_perf_mode && !toast_live()) {
+        } else if (!toast_live() && !achievement_live() && !g_perf_mode) {
             return 0;
         }
     }

@@ -38,4 +38,6 @@ typedef struct {
 void stats_init(void);              // the reading thread, once TOTK_ACHIEVEMENTS is on; game runs only (main.c,
                                     // and the Achievements tab when the player switches it on)
 void stats_save_changed(void);      // fs_host.c: a save commit changed files
+// Next new unlock and its matching view for the overlay, or -1 when there is none.
+int stats_take_notice(StatsView *out);
 void stats_view(StatsView *out);    // a copy of the latest statistics

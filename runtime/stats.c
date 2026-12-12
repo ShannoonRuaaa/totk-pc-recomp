@@ -1022,13 +1022,38 @@ static int unlock_due(uint32_t progress, uint32_t target, int from_save, uint8_t
 
 static void streaks_reset(void) { memset(streak, 0, sizeof streak); }
 
+// A goal can unlock only once. The thread appends at most one index per goal, under lock.
+// The overlay normally only needs a single atomic read to find the queue empty.
+static uint8_t seen_below[STATS_ACH_MAX];
+static int notices[STATS_ACH_MAX], next_notice, end_notice;
+static int notice_pending;
+
+int stats_take_notice(StatsView *out) {
+    if (!__atomic_load_n(&notice_pending, __ATOMIC_ACQUIRE)) return -1;
+    plat_mutex_lock(&lock);
+    int i = -1;
+    if (next_notice < end_notice) {
+        i = notices[next_notice++];
+        *out = view;
+    }
+    if (next_notice == end_notice) __atomic_store_n(&notice_pending, 0, __ATOMIC_RELEASE);
+    plat_mutex_unlock(&lock);
+    return i;
+}
+
 // Holding lock. from_save: the statistics come from progress.sav, not from the game's memory.
 static int ach_update(int from_save) {
     int changed = 0;
     for (int i = 0; i < nachs; i++) {
         view.ach[i].progress = ach_progress(&view, &achs[i]);
+        // Do not celebrate milestones imported from a save or already met on the first live read.
+        if (view.valid && view.live && view.ach[i].progress < achs[i].target) seen_below[i] = 1;
         if (!unlocked[i] && unlock_due(view.ach[i].progress, achs[i].target, from_save, &streak[i])) {
             unlocked[i] = (uint64_t)time(NULL);
+            if (seen_below[i]) {
+                notices[end_notice++] = i;
+                __atomic_store_n(&notice_pending, 1, __ATOMIC_RELEASE);
+            }
             changed = 1;
             rt_log("stats: achievement %s unlocked", achs[i].id);
         }
@@ -1069,6 +1094,11 @@ static void stats_main(void *arg) {
         plat_sleep_ms(LIVE_MS);
         if (!cfg_bool("TOTK_ACHIEVEMENTS")) {   // switched off on the tab: a save commit stays pending for later
             streaks_reset();
+            memset(seen_below, 0, sizeof seen_below);
+            plat_mutex_lock(&lock);
+            next_notice = end_notice;
+            __atomic_store_n(&notice_pending, 0, __ATOMIC_RELEASE);
+            plat_mutex_unlock(&lock);
             continue;
         }
         ach_save(0);
@@ -1284,6 +1314,26 @@ int probe_stats(void) {
     count = 0;
     PCHECK(unlock_due(100, 100, 1, &count), "a value from the save unlocks at once");
     PCHECK(!unlock_due(99, 100, 1, &count), "a save's value below the goal does not unlock");
+
+    // The initial save and first live sample may both contain years of progress.
+    StatsView notice;
+    nachs = 4;
+    for (int i = 0; i < nachs; i++) achs[i] = (Ach){"probe", STATS_HEARTS, -1, (uint32_t)i + 1};
+    view.valid = 1;
+    view.hearts = 1;
+    ach_update(1);
+    view.live = 1;
+    view.hearts = 2;
+    for (int i = 0; i < LIVE_CONFIRM; i++) ach_update(0);
+    PCHECK(unlocked[0] && unlocked[1] && stats_take_notice(&notice) < 0, "initial unlocks stay quiet");
+    view.hearts = 4;
+    for (int i = 1; i < LIVE_CONFIRM; i++) ach_update(0);
+    PCHECK(stats_take_notice(&notice) < 0, "unconfirmed progress stays quiet");
+    ach_update(0);
+    PCHECK(stats_take_notice(&notice) == 2 && notice.ach[2].unlocked, "first new goal");
+    PCHECK(stats_take_notice(&notice) == 3 && notice.ach[3].target == 4, "second new goal");
+    ach_update(1);
+    PCHECK(stats_take_notice(&notice) < 0, "saving again does not repeat a notice");
 
     plat_file_delete(save);
     plat_file_delete(foot_path);

@@ -154,6 +154,28 @@ static int test_present(const GfxBackend *b, uint8_t *guest, int *w_out, int *h_
         CHECK(p[k] == e, "presented pixel %ld (%d, %d) is %08x, expected %08x", k, x, y, p[k], e);
     }
     vk_present_capture(0);
+
+    // A released descriptor and a live target share storage. Rewriting the live target must move
+    // the slot token even when neither descriptor is registered again.
+    tex_t small = t;
+    small.d.width /= 2;
+    small.serial++;
+    nvn_tex_layout(&small.d, &small.L);
+    const VkTexImage *other = vk_texture_get(&small);
+    CHECK(other && other != img, "second image for the released-slot check");
+    vk_texture_gpu_written(&small);
+    vkCmdClearColorImage(vk_upload_begin(), other->image, VK_IMAGE_LAYOUT_GENERAL, &cv, 1, &rng);
+    vk_upload_end();
+    vk_texture_register(31, &small, NULL);
+    b->texture_release(&small);
+    CHECK(vk_texture_by_id(31, NULL, NULL) == other, "released slot lost its newer image");
+    uint64_t token = vk_texture_slot_token(31);
+    vk_texture_gpu_written(&t);
+    vkCmdClearColorImage(vk_upload_begin(), img->image, VK_IMAGE_LAYOUT_GENERAL, &cv, 1, &rng);
+    vk_upload_end();
+    CHECK(vk_texture_slot_token(31) != token, "released slot token unchanged after live target write");
+    CHECK(vk_texture_by_id(31, NULL, NULL) == img, "released slot missed a newer live image");
+    b->finish();
     b->texture_release(&t);
     b->pool_fini(&pool);
     *w_out = w, *h_out = h;

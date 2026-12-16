@@ -61,6 +61,7 @@ typedef struct Tex {
                                   // storage binding); ReadTexels waits for it instead of draining the replay queue
     uint64_t wr_seq;              // order of the newest GPU write into its image among all entries (gpu_written_seq),
                                   // or of the one whose content alias_copy took; 0: never written by the GPU
+    uint8_t slot_watch;           // a released slot chose another image based on write order
     uint8_t listed;               // in owned[]
     uint8_t eager_cand;           // in eager_c[]: rendered by the value being recorded, snapshot not taken yet
     struct EagerSnap *eager;      // wb_eager: the staging copy of the image that value eager->value ended with
@@ -1740,6 +1741,16 @@ static void eager_candidate(Tex *e) {
     __atomic_store_n(&neager_c_seen, neager_c, __ATOMIC_RELEASE);
 }
 
+// Under tex_lock. A write to a losing candidate can change a cached slot without changing the
+// address list. Invalidate that address once, until a later lookup depends on this image again.
+static void note_gpu_write(Tex *e) {
+    e->wr_seq = ++gpu_written_seq;
+    if (e->slot_watch) {
+        e->slot_watch = 0;
+        tex_gen_bump(e->key.addr);
+    }
+}
+
 void vk_texture_gpu_written(const tex_t *t) {
     if (!t || !t->mem) return;
     vk_exec_frame_written(t);
@@ -1752,7 +1763,7 @@ void vk_texture_gpu_written(const tex_t *t) {
             e->own_epoch = pos == UINT32_MAX ? 0 : submit_epoch, e->own_pos = pos;
         }
         e->pub.gpu_owned = 1;
-        e->wr_seq = ++gpu_written_seq;
+        note_gpu_write(e);
         uint64_t f = vk_exec_recording_fence();
         if (f > e->wr_fence) e->wr_fence = f;
         if (e->pub.mirrored) {
@@ -1879,7 +1890,16 @@ static Tex *slot_resolve(TexSlot *s, view_t *view, int *has_view, uint32_t pos) 
             if (same_but_swizzle(&p->key, &k)) { e = p; break; }
             if (!any || p->wr_seq > any->wr_seq) any = p;
         }
-        if (!e) e = any && (!own || any->wr_seq >= own->wr_seq) ? any : own;
+        if (!e && any) {
+            e = !own || any->wr_seq >= own->wr_seq ? any : own;
+            // A swizzle match always wins. Only the size fallback depends on the other live images.
+            // A chunk resolving at a particular op does not cache its answer.
+            if (pos == UINT32_MAX)
+                for (Tex *p = nvn_hm_get(&by_addr, &k.addr); p; p = p->next_at)
+                    if (p != e && live_at(p, pos) && linear_format(p->key.d.format) == linear_format(k.d.format))
+                        p->slot_watch = 1;
+        }
+        if (!e) e = own;
     }
     TexSlot copy;   // entry_of may release the lock (a chunk's wait), and a registration then moves tslots
     if (!e && s->t.mem) copy = *s, s = &copy, e = entry_of(&s->t);
